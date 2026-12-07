@@ -7,11 +7,13 @@ BUILD_DIR := dist
 DESTDIR ?=
 SERVICE_USER ?= freefsm
 SERVICE_GROUP ?= freefsm
+# Explicit input for install-*-prebuilt; never defaults to a local build.
+ARTIFACT ?=
 
 # PATH extension for Go binaries
 _PATH_EXTRA := $(HOME)/go/bin
 
-.PHONY: all build compile clean install generate vocabulary ent templ sqlc fmt lint test run checksum
+.PHONY: all build compile clean install install-freebsd install-linux install-freebsd-prebuilt install-linux-prebuilt check-artifact generate vocabulary ent templ sqlc fmt lint test run checksum
 
 all: generate build
 
@@ -64,10 +66,26 @@ install-freebsd: compile
 	@sh deploy/freebsd/install.sh "$(if $(DESTDIR),$(DESTDIR),/)" "$(SERVICE_USER)" "$(SERVICE_GROUP)"
 
 install-linux: compile
+	@sh deploy/linux/install.sh "$(if $(DESTDIR),$(DESTDIR),/)" "$(SERVICE_USER)" "$(SERVICE_GROUP)" --check
+	@sh deploy/linux/install.sh "$(if $(DESTDIR),$(DESTDIR),/)" "$(SERVICE_USER)" "$(SERVICE_GROUP)"
 	@install -d "$(DESTDIR)/usr/local/bin"
 	@install -m 755 $(BUILD_DIR)/$(BINARY) "$(DESTDIR)/usr/local/bin/$(BINARY)"
-	@sh deploy/linux/install.sh "$(if $(DESTDIR),$(DESTDIR),/)" "$(SERVICE_USER)" "$(SERVICE_GROUP)"
 	@if [ -z "$(DESTDIR)" ]; then systemctl daemon-reload; fi
+
+check-artifact:
+	@test -n "$(ARTIFACT)" && test -f "$(ARTIFACT)" && test -r "$(ARTIFACT)" && test -s "$(ARTIFACT)" || \
+	 { echo "ARTIFACT must select a readable, nonempty regular file" >&2; exit 1; }
+
+install-freebsd-prebuilt: check-artifact
+	@install -d "$(DESTDIR)/usr/local/bin"
+	@install -m 755 "$(ARTIFACT)" "$(DESTDIR)/usr/local/bin/$(BINARY)"
+	@sh deploy/freebsd/install.sh "$(if $(DESTDIR),$(DESTDIR),/)" "$(SERVICE_USER)" "$(SERVICE_GROUP)"
+
+install-linux-prebuilt: check-artifact
+	@sh deploy/linux/install.sh "$(if $(DESTDIR),$(DESTDIR),/)" "$(SERVICE_USER)" "$(SERVICE_GROUP)" --check
+	@sh deploy/linux/install.sh "$(if $(DESTDIR),$(DESTDIR),/)" "$(SERVICE_USER)" "$(SERVICE_GROUP)"
+	@install -d "$(DESTDIR)/usr/local/bin"
+	@install -m 755 "$(ARTIFACT)" "$(DESTDIR)/usr/local/bin/$(BINARY)"
 
 clean:
 	@rm -rf $(BUILD_DIR) internal/repository/
@@ -86,4 +104,7 @@ run: build
 
 checksum:
 	@echo "SHA256 of $(BUILD_DIR)/$(BINARY):"
-	@sha256sum $(BUILD_DIR)/$(BINARY) 2>/dev/null || shasum -a 256 $(BUILD_DIR)/$(BINARY)
+	@if command -v sha256sum >/dev/null 2>&1; then sha256sum "$(BUILD_DIR)/$(BINARY)"; \
+	 elif command -v sha256 >/dev/null 2>&1; then sha256 -q "$(BUILD_DIR)/$(BINARY)"; \
+	 elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$(BUILD_DIR)/$(BINARY)"; \
+	 else echo "No SHA256 tool available (sha256sum, sha256, or shasum)" >&2; exit 1; fi

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"html"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/freefsm-project/freefsm/internal/authorization"
+	"github.com/freefsm-project/freefsm/internal/credentials"
 	"github.com/freefsm-project/freefsm/internal/database"
 	"github.com/freefsm-project/freefsm/internal/services"
 	"github.com/jackc/pgx/v5"
@@ -30,8 +32,9 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// These are executable-boundary tests, with real isolated databases and native
-// tools. They do not install a service or claim reboot/release acceptance.
+// These are executable-boundary tests with real isolated databases. Negative
+// tool preflight cases use scripted version responses, not native-client proof.
+// They do not install a service or claim reboot/release acceptance.
 func installationFixture(t *testing.T) (string, []string, *pgx.Conn) {
 	t.Helper()
 	dsn := os.Getenv("FREEFSM_TEST_DATABASE_URL")
@@ -181,6 +184,134 @@ func TestStartupRejectsIncompatibleToolsBeforeBootstrap(t *testing.T) {
 	}
 	if tables != 0 {
 		t.Fatal("mismatched tools allowed partial bootstrap")
+	}
+}
+
+func TestStartupRejectsRestoreIndependentlyBeforeBootstrap(t *testing.T) {
+	for _, mode := range []string{"missing", "mismatched"} {
+		t.Run(mode, func(t *testing.T) {
+			binary, env, db := installationFixture(t)
+			var major int
+			if err := db.QueryRow(context.Background(), `SELECT current_setting('server_version_num')::int / 10000`).Scan(&major); err != nil {
+				t.Fatal(err)
+			}
+			if major < 16 {
+				t.Skip("tool preflight requires a supported server")
+			}
+			// Scripted responses isolate restore validation after dump succeeds;
+			// they are deliberately not evidence of native client compatibility.
+			tools := t.TempDir()
+			writeVersion := func(tool string, version int) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(tools, tool), []byte(fmt.Sprintf("#!/bin/sh\necho '%s (PostgreSQL) %d.0'\n", tool, version)), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeVersion("pg_dump", major)
+			if mode == "mismatched" {
+				writeVersion("pg_restore", major-1)
+			}
+			output, err := runInstallationCLI(binary, append(env, "PATH="+tools), "")
+			if err == nil || !bytes.Contains(output, []byte("pg_restore")) || (mode == "mismatched" && !bytes.Contains(output, []byte("matching-major"))) {
+				t.Fatalf("missing restore-specific diagnostic: %v: %s", err, output)
+			}
+			var tables int
+			if err := db.QueryRow(context.Background(), `SELECT count(*) FROM information_schema.tables WHERE table_schema='public'`).Scan(&tables); err != nil {
+				t.Fatal(err)
+			}
+			if tables != 0 {
+				t.Fatalf("restore preflight failure partially bootstrapped %d tables", tables)
+			}
+		})
+	}
+}
+
+func TestInstallationStoredCredentialKeyPreflight(t *testing.T) {
+	binary, env, db := installationFixture(t)
+	ctx := context.Background()
+	if err := database.RunMigrations(ctx, db.Config().ConnString(), database.MigrationFS()); err != nil {
+		t.Fatal(err)
+	}
+	originalKey := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{107}, 32))
+	wrongKey := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{108}, 32))
+	const password = "smtp-secret-canary-107"
+	t.Setenv("FREEFSM_CREDENTIAL_KEYS", originalKey)
+	encrypted, err := credentials.Seal(password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE company_settings SET smtp_password=$1`, encrypted); err != nil {
+		t.Fatal(err)
+	}
+	for name, key := range map[string]string{"missing": "", "wrong": wrongKey} {
+		t.Run(name, func(t *testing.T) {
+			// Occupy the configured address: a preflight rejection must precede
+			// any listener attempt (which would instead fail with address-in-use).
+			listener, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			output, err := runInstallationCLI(binary, append(env, "FREEFSM_CREDENTIAL_KEYS="+key, "FREEFSM_ADDR="+listener.Addr().String()), "")
+			if err == nil || !bytes.Contains(output, []byte("original operator key")) || bytes.Contains(output, []byte("address already in use")) {
+				t.Fatalf("expected pre-listener credential rejection: %v: %s", err, output)
+			}
+			for _, secret := range []string{password, encrypted, originalKey, wrongKey} {
+				if bytes.Contains(output, []byte(secret)) {
+					t.Fatal("credential preflight disclosed secret material")
+				}
+			}
+			var stored string
+			if err := db.QueryRow(ctx, `SELECT smtp_password FROM company_settings`).Scan(&stored); err != nil || stored != encrypted {
+				t.Fatalf("credential preflight changed stored ciphertext: %v", err)
+			}
+		})
+	}
+	t.Run("original-key", func(t *testing.T) {
+		startInstallationHTTP(t, binary, append(env, "FREEFSM_CREDENTIAL_KEYS="+originalKey))
+	})
+	if _, err := db.Exec(ctx, `UPDATE company_settings SET smtp_password=''`); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("no-credential-no-key", func(t *testing.T) {
+		startInstallationHTTP(t, binary, append(env, "FREEFSM_CREDENTIAL_KEYS="))
+	})
+}
+
+// Capture whole rows so revocation, credential revisions, token consumption,
+// and audit mutations cannot hide behind unchanged row counts.
+func recoveryState(t *testing.T, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) string {
+	t.Helper()
+	var state string
+	err := db.QueryRow(context.Background(), `SELECT jsonb_build_array(
+		(SELECT jsonb_agg(to_jsonb(u) ORDER BY id) FROM users u),
+		(SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM sessions s),
+		(SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM password_reset_tokens p),
+		(SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM activity_logs a),
+		(SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM authorization_audit a))::text`).Scan(&state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func assertOriginalRecoverySessionsUsable(t *testing.T, db *pgx.Conn, id int64) {
+	t.Helper()
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, db.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	sessions := services.NewSessionService(pool)
+	for kind, validate := range map[string]func(context.Context, string) (int64, error){
+		"web": sessions.Validate, "mobile": sessions.ValidateMobile,
+	} {
+		if got, err := validate(ctx, "old-"+kind); err != nil || got != id {
+			t.Fatalf("original %s session unusable: user=%d err=%v", kind, got, err)
+		}
 	}
 }
 
@@ -412,7 +543,7 @@ func postInstallationForm(t *testing.T, client *http.Client, base, path string, 
 
 func TestHostRecoveryRechecksConcurrentRoleChange(t *testing.T) {
 	binary, env, db := installationFixture(t)
-	recoveryFixture(t, db)
+	id := recoveryFixture(t, db)
 	recoveryReplacementAdmin(t, db)
 	ctx := context.Background()
 	tx, err := db.Begin(ctx)
@@ -445,19 +576,23 @@ func TestHostRecoveryRechecksConcurrentRoleChange(t *testing.T) {
 		if blocked {
 			break
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
 	if !blocked {
 		t.Fatal("recovery did not wait for identity transaction")
 	}
 	// The competing command is rejected by the cross-process operation lock.
+	beforeSecond := recoveryState(t, tx)
 	second, err := runInstallationCLI(binary, env, "Second-107!\nSecond-107!\n", "-recover-admin", "admin@example.test")
 	if err == nil || !bytes.Contains(second, []byte("another instance operation")) {
 		t.Fatalf("concurrent recovery not excluded: %v: %s", err, second)
 	}
+	if after := recoveryState(t, tx); after != beforeSecond {
+		t.Fatal("operation-lock denial mutated persisted recovery state")
+	}
 	if _, err = tx.Exec(ctx, `UPDATE users SET authorization_role_id=2 WHERE email='admin@example.test'`); err != nil {
 		t.Fatal(err)
 	}
+	before := recoveryState(t, tx)
 	if err = tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -466,8 +601,12 @@ func TestHostRecoveryRechecksConcurrentRoleChange(t *testing.T) {
 		t.Fatalf("lost Admin authority accepted: %v: %s", result.err, result.data)
 	}
 	var unchanged bool
-	if err = db.QueryRow(ctx, `SELECT password_hash=$1 AND NOT force_password_change AND (SELECT count(*) FROM sessions)=2 AND (SELECT count(*) FROM password_reset_tokens)=1 AND (SELECT count(*) FROM activity_logs)=0 FROM users WHERE email='admin@example.test'`, recoveryOldHash).Scan(&unchanged); err != nil || !unchanged {
+	if err = db.QueryRow(ctx, `SELECT password_hash=$1 AND NOT force_password_change AND (SELECT count(*) FROM sessions WHERE revoked_at IS NULL)=2 AND (SELECT count(*) FROM password_reset_tokens)=1 AND (SELECT count(*) FROM activity_logs)=0 AND (SELECT count(*) FROM authorization_audit)=0 FROM users WHERE email='admin@example.test'`, recoveryOldHash).Scan(&unchanged); err != nil || !unchanged {
 		t.Fatal("concurrent denial changed state", err)
+	}
+	assertOriginalRecoverySessionsUsable(t, db, id)
+	if after := recoveryState(t, db); after != before {
+		t.Fatal("concurrent denial mutated persisted recovery state")
 	}
 }
 
@@ -555,6 +694,7 @@ func TestHostRecoveryRejectsWithoutPartialEffects(t *testing.T) {
 			if err := db.QueryRow(ctx, `SELECT count(*) FROM password_reset_tokens`).Scan(&priorTokens); err != nil {
 				t.Fatal(err)
 			}
+			before := recoveryState(t, db)
 			output, err := runInstallationCLI(binary, env, tc.input, "-recover-admin", tc.email)
 			if err == nil {
 				t.Fatalf("invalid recovery succeeded: %s", output)
@@ -569,6 +709,10 @@ func TestHostRecoveryRejectsWithoutPartialEffects(t *testing.T) {
 			if hash != recoveryOldHash || force || sessions != 2 || tokens != priorTokens || events != 0 || users != 2 || immutable != 0 {
 				t.Fatal("failed recovery changed persisted state")
 			}
+			if after := recoveryState(t, db); after != before {
+				t.Fatal("failed recovery mutated credentials, sessions, recovery tokens, or audit")
+			}
+			assertOriginalRecoverySessionsUsable(t, db, id)
 		})
 	}
 }

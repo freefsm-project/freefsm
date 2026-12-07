@@ -11,8 +11,66 @@ Startup checks the database major (minimum 16) and requires both `pg_dump` and
 `pg_restore` to report that same major on the **service's** PATH before migrations
 or bootstrap. A missing or mismatched tool stops startup with installation
 instructions. Recovery of an interrupted restore still runs first, preserving
-the existing recovery ordering. See the acceptance report for the distinction
-between the tested major matrix and full native release validation.
+the existing recovery ordering. PostgreSQL 16+ is the minimum-version contract,
+not a declaration that every later major has been release-validated.
+See the [current evidence ledger](../docs/v1-ticket-107-evidence.md) for supporting
+observations and remaining gates.
+
+## Intended release support matrix
+
+The finite intended release support declaration is **finalized (2026-12-07)**:
+
+| Operating system | Architecture | PostgreSQL server | Backup/restore clients |
+|---|---|---|---|
+| Debian 13 | amd64 | 16 | Matching-major `pg_dump` 16 and `pg_restore` 16 |
+| FreeBSD 14.5 | amd64 | 16 | Matching-major `pg_dump` 16 and `pg_restore` 16 |
+
+Exact OS, server and client patch versions are recorded execution evidence, not
+additional support targets or guarantees for every patch version. PostgreSQL
+16+ remains the minimum capability contract; later majors are not included in
+this release support declaration. PG17 client rejection against PG16 is negative
+compatibility evidence, not PG17 server qualification.
+
+**Published-release qualification remains pending; release acceptance is
+BLOCKED.** `v1.0.0-rc.1` remains a proposed version with no immutable release
+artifact, tag or publication. Native development evidence does not qualify a
+published release. The exact release source and published target artifacts,
+checksums and source-build instructions still require applicable qualification
+on both targets and durable acceptance evidence.
+
+## Startup configuration
+
+Application loading preserves existing process environment values, then fills
+unset variables from an explicitly selected `-config` file, then from `.env` in
+the process working directory. An explicitly set empty value is still present
+and is not replaced by a file value. An absent implicit `.env` is allowed;
+unreadable or malformed explicit/implicit files fail with sanitized diagnostics.
+
+For the following settings, defaults apply only when the variable is unset:
+
+| Setting | Default | Accepted explicit value |
+|---|---|---|
+| `FREEFSM_DB_PORT` | `5432` | Integer from 1 through 65535 |
+| `FREEFSM_MAX_UPLOAD_SIZE` | `26214400` | Positive integer bytes, at most `9223372036853727230` (reserves multipart overhead and an overflow-detection byte) |
+| `FREEFSM_LOG_LEVEL` | `info` | Exactly `debug`, `info`, `warn` or `error` |
+
+Explicit empty or invalid values for these settings fail startup rather than
+silently selecting a default. Diagnostics name the setting without echoing its
+submitted value.
+
+Both shipped services pass `-config` to the same application dotenv parser.
+Linux uses `/etc/freefsm.conf`, root-owned and selected-service-group readable
+(0640), with working directory `/`; FreeBSD retains its existing configuration
+path and service behavior. Existing Linux installations require the
+[reviewed migration](linux-config-migration.md): old systemd EnvironmentFile
+quoting and precedence must not be silently reinterpreted. Independently audited
+development evidence now verifies shared-parser parity in both actual native
+service contexts: double-dollar, single-dollar, quoted hash, quoted space and
+inline-comment cases passed, as did environment-over-file precedence across
+restart and reboot. See the [current evidence ledger](../docs/v1-ticket-107-evidence.md)
+for exact source identities and scope. Earlier parser divergence and failed
+attempts remain historical evidence; these bounded results do not establish
+published-release acceptance.
 
 ## Build
 
@@ -35,7 +93,9 @@ gmake checksum
 ```
 
 This records the local artifact's identity; it does not verify a published
-release. See the per-target verification procedure below.
+release. The target selects the first available tool: `sha256sum`, native
+`sha256 -q`, then `shasum -a 256`. A hashing failure is reported directly, without
+retrying with another tool. See the per-target verification procedure below.
 
 ## Setup
 
@@ -147,17 +207,24 @@ operation locks coordinate across processes.
 
 Supply the temporary password twice, as two matching newline-terminated lines
 on standard input. Do not put it in command arguments or environment variables.
-For a root-owned Linux systemd EnvironmentFile, first make a temporary restricted
-copy readable by the service user:
+For a legacy root-only Linux systemd EnvironmentFile, first complete the
+[reviewed parser migration](linux-config-migration.md); do not copy its syntax
+blindly into `-config`. If a separate recovery configuration is required, make
+a temporary restricted copy readable by the service user:
 
 ```sh
 sudo install -o freefsm -g freefsm -m 600 /etc/freefsm.conf /run/freefsm-recovery.conf
 ```
 
-In Bash with tracing disabled, use non-echoing prompts:
+Use a working directory accessible to the service account, such as `/`, before
+invoking recovery. The application also checks the working directory's `.env`;
+an inherited unreadable directory such as `/root` correctly fails configuration
+loading even when `-config` names a readable file. Avoid unintended local `.env`
+files. In Bash with tracing disabled, use non-echoing prompts:
 
 ```bash
 set +x
+cd / || exit 1
 IFS= read -r -s -p 'Temporary Admin password: ' password; printf '\n'
 IFS= read -r -s -p 'Confirm password: ' confirmation; printf '\n'
 printf '%s\n%s\n' "$password" "$confirmation" |
@@ -197,23 +264,28 @@ credentials. For an uncertain commit result, inspect account state before retryi
 1.  Create the `freefsm` user:
     `sudo useradd --system --user-group --create-home --home-dir /var/lib/freefsm freefsm`
 
-2.  Copy the binary:
-    `sudo cp dist/freefsm /usr/local/bin/freefsm`
-    `sudo chmod +x /usr/local/bin/freefsm`
+2.  Choose a verified Linux artifact for the host architecture, or prepare the
+    source build prerequisites above.
 
-3.  Install the service and config:
-     `sudo make install-linux`
+3.  Install the binary, service and config from the selected artifact:
+    `sudo make install-linux-prebuilt ARTIFACT="/absolute/path/to/selected artifact"`
+
+    For a source installation instead, `sudo make install-linux` retains its
+    existing compile-then-install behavior.
 
     The installer creates service-owned log, upload and persistent-state roots;
-    state is mode 0700, other writable roots mode 0750. The EnvironmentFile is mode
-    0600 and its contents survive reinstall. `DESTDIR` stages installation without
-    contacting systemd. The supplied unit runs as `freefsm:freefsm`; if overriding
-    filesystem ownership with `SERVICE_USER`/`SERVICE_GROUP`, update the unit's
-    User/Group consistently before activation.
+    state is mode 0700, other writable roots mode 0750. Application config is
+    root:selected-service-group mode 0640; reviewed dotenv contents survive
+    reinstall. See [migration and staging ownership](linux-config-migration.md).
+    `DESTDIR` stages installation without
+    contacting systemd. The default identity is `freefsm:freefsm`; the installer
+    renders the unit's User/Group consistently with the selected
+    `SERVICE_USER`/`SERVICE_GROUP`.
 
 4.  Edit `/etc/freefsm.conf` with your database credentials and session secret.
 
-5.  Start the service:
+5.  Reload unit definitions and start the service:
+    `sudo systemctl daemon-reload`
     `sudo systemctl enable --now freefsm`
 
 6.  (Optional) Set up the Nginx reverse proxy:
@@ -230,12 +302,14 @@ credentials. For an uncertain commit result, inspect account state before retryi
 2.  Create the `freefsm` user:
     `sudo pw useradd freefsm -s /usr/sbin/nologin -d /var/db/freefsm -m`
 
-3.  Copy the binary:
-    `sudo cp dist/freefsm /usr/local/bin/freefsm`
-    `sudo chmod +x /usr/local/bin/freefsm`
+3.  Choose a verified FreeBSD artifact for the host architecture, or prepare the
+    source build prerequisites above.
 
-4.  Install the service and config:
-     `sudo gmake install-freebsd`
+4.  Install the binary, service and config from the selected artifact:
+    `sudo gmake install-freebsd-prebuilt ARTIFACT="/absolute/path/to/selected artifact"`
+
+    For a source installation instead, `sudo gmake install-freebsd` retains its
+    existing compile-then-install behavior.
 
     The service is installed in `/usr/local/etc/rc.d/freefsm`. The live config is
     service-owned mode 0600; reinstall preserves its contents and tightens legacy
@@ -255,6 +329,30 @@ credentials. For an uncertain commit result, inspect account state before retryi
 7.  Start the service:
     `sudo service freefsm start`
 
+### Prebuilt installation and staging
+
+The explicit `install-linux-prebuilt` and `install-freebsd-prebuilt` targets
+require `ARTIFACT`: a readable, nonempty regular file. They check that input before
+writing destination files, install its exact bytes as mode 0755, and reuse the
+platform configuration and directory installers. They never compile, execute the
+artifact, or contact service managers. This file check does not verify a release
+checksum or OS/architecture; verify those separately before installation.
+
+Both targets accept quoted paths containing spaces, `DESTDIR`, `SERVICE_USER`,
+and `SERVICE_GROUP`. For disposable staging as the current user:
+
+```sh
+make install-linux-prebuilt ARTIFACT="/absolute/path/to/selected artifact" \
+  DESTDIR="/absolute/path/to/staged host" \
+  SERVICE_USER="$(id -u)" SERVICE_GROUP="$(id -g)"
+# On FreeBSD use gmake and install-freebsd-prebuilt.
+```
+
+Reinstall replaces the binary and supplied service definitions while preserving
+live configuration and existing persistent data. Activation remains a separate
+operator step. The original `install`, `install-linux`, and `install-freebsd`
+targets remain compile-based.
+
 ## Per-target release verification
 
 Linux and FreeBSD executables target different operating systems and are not
@@ -263,6 +361,10 @@ own published SHA256**, using the release's exact OS/architecture filename. On
 Linux use `sha256sum <artifact>`; on FreeBSD use `sha256 -q <artifact>`. Compare
 that result with the checksum published for that artifact. A locally calculated
 checksum without a published value is an identity record, not release verification.
+The [intended release support matrix](#intended-release-support-matrix) is
+finalized. Immutable published release inputs and their native qualification
+remain **BLOCKED**; these installer targets do not establish release availability
+or native acceptance.
 
 For source builds, install the pinned ent and templ generators and Go version
 listed in the root README, check out the intended tag, and run `make build`

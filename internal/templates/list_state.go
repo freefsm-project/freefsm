@@ -95,6 +95,16 @@ func currentListPresentation(ctx context.Context) (ListPresentation, bool) {
 	return state, ok
 }
 
+// Export all matching rows in the resolved list order, without carrying UI
+// pagination or preference revision fields into the strict export contract.
+func listExportSort(ctx context.Context, query url.Values) url.Values {
+	if state, ok := currentListPresentation(ctx); ok && state.Values.Get("sort") != "" {
+		query = cloneQuery(query)
+		query.Set("sort", state.Values.Get("sort"))
+	}
+	return query
+}
+
 // ListRevision is the revision originally loaded by this GET.
 func ListRevision(ctx context.Context) int64 {
 	state, ok := currentListPresentation(ctx)

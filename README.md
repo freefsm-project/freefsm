@@ -57,6 +57,12 @@ This README describes functionality released through `v0.7.0`.
 - `templ` CLI: `go install github.com/a-h/templ/cmd/templ@v0.3.1020`
 - Ensure `$HOME/go/bin` is in `$PATH`
 
+PostgreSQL 16+ is the minimum capability contract, not validation of every later
+major. The [finalized intended release support matrix](deploy/README.md#intended-release-support-matrix)
+is Debian 13 amd64 and FreeBSD 14.5 amd64 with PostgreSQL 16 and matching-major
+tools. Published-release qualification remains pending; `v1.0.0-rc.1` is proposed
+only, with no immutable release artifact.
+
 ### Database
 
 ```sql
@@ -115,7 +121,7 @@ Seeding refuses to run and exits unsuccessfully if any customers already exist.
 | `FREEFSM_ADDR` | `:3000` | HTTP listen address |
 | `FREEFSM_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
 | `FREEFSM_LOG_FILE` | *(empty)* | Optional file path for application logs |
-| `FREEFSM_SESSION_SECRET` | *(required)* | Required startup value currently reserved for session configuration |
+| `FREEFSM_SESSION_SECRET` | *(required)* | Operator-held secret used for online save-intent and history protection; changing it affects reconciliation of existing save intents |
 | `FREEFSM_SETUP_TOKEN` | *(required)* | Initial admin registration token |
 | `FREEFSM_PUBLIC_URL` | *(empty)* | Optional public origin; recommended for externally valid email links and tracking URLs |
 | `FREEFSM_UPLOAD_DIR` | `/var/lib/freefsm/uploads` (Linux); `/var/db/freefsm/uploads` (FreeBSD) | File upload storage |

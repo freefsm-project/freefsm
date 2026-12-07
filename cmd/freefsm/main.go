@@ -33,7 +33,6 @@ import (
 	"github.com/freefsm-project/freefsm/internal/services"
 	"github.com/freefsm-project/freefsm/internal/statusflow"
 	"github.com/go-chi/chi/v5"
-	"github.com/joho/godotenv"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -58,7 +57,7 @@ func run() error {
 	}
 
 	if *configFile != "" {
-		if err := godotenv.Load(*configFile); err != nil {
+		if err := config.LoadFile(*configFile); err != nil {
 			slog.Error("load config file", "error", err)
 			return err
 		}

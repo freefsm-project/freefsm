@@ -1,12 +1,72 @@
 # Native installation acceptance — #107
 
-## Disposition
+## Current disposition — 2026-12-07
 
-**Implementation and isolated Linux checks completed; native release acceptance
-still blocked**, observed 2026-10-11. Issue #107 remains open. The current results
-below supersede the explicitly historical initial checkpoint later in this file.
+**#107 remains open; published-release qualification remains pending and release
+acceptance is blocked.** The [intended release support matrix](../deploy/README.md#intended-release-support-matrix)
+is finalized: Debian 13 amd64 and FreeBSD 14.5 amd64, PostgreSQL 16 with
+matching-major `pg_dump` and `pg_restore`. `v1.0.0-rc.1` remains proposed, without
+an immutable release artifact.
 
-## Current implementation and TDD evidence
+The [current evidence ledger](v1-ticket-107-evidence.md) records independently
+verified shared-parser development evidence in both actual native service
+contexts: all five parser cases, environment-over-file precedence across restart
+and reboot, and configuration preservation passed. This scoped evidence resolves
+the earlier parser-verification gap; it does not establish published-release
+acceptance. Earlier observations, failures and source identities remain historical.
+
+## Historical disposition — 2026-12-03 final bounded qualification
+
+The following records the December 3 status; current matrix and parser
+dispositions are superseded by the current section and linked ledger above.
+
+**#107 remains open; release acceptance is blocked.** The user confirmed base
+`ee575013b3cc7fd4e918472ba1bc0c55c19433f5` on
+`implement/v1-107-native-verification`, selected **Keep release gate blocked**
+(no published GitHub Releases/artifacts/checksums), and **Leave matrix unresolved**
+(no supported OS/architecture/PostgreSQL declaration).
+
+The current acceptance ledger is [#107 evidence](v1-ticket-107-evidence.md).
+Artifact-preserving installation/checksum and strict startup-configuration repairs
+are implemented. Focused deploy/config checks, 13 development-binary early-failure
+cases passed as reported in that ledger. Implementation and bounded verification
+are complete. Final host race qualification passed: 1,910 root tests and 5,218
+subtests, zero failures, ten root skips retained and reconciled separately.
+Build, `make lint` and template checking passed with unchanged executable source.
+The earlier two environment-related full-suite failures remain recorded; corrected
+focused reruns and renewed full qualification passed. Both owned PG clusters are
+stopped with processes/listeners absent and storage/evidence retained.
+Both Linux and FreeBSD native development supporting runs completed, with QEMU
+exit 0 and original disk hashes preserved. Per guest, focused tests report
+16 top-level passes, 63 subtest passes, two root-context unreadable-file subtest
+skips, zero failures and three passing packages. Exact artifact/source hashes,
+PG16-only scope and network limitations are in the current ledger. Both guests
+exercised lifecycle/reboot, artifact preservation, HTTP workflows, setup POST
+closure and web-session/recovery behavior. Keyring checks explicitly re-entered
+the password; blank retained-secret rotation remains unverified. Web-session
+survival does not prove save-intent behavior under secret changes; retained
+fixtures do not establish exhaustive migration correctness.
+Recovery documentation now specifies an
+accessible working directory after an unreadable `/root` attempt failed and a
+retry from `/` succeeded. Only four documentation files differed between final
+host qualification and the native snapshot; executable/test/build hashes matched.
+This status update is documentation-only. Release acceptance is **BLOCKED**, the support matrix remains
+**UNRESOLVED**, and native systemd/dotenv parser equivalence remains an unresolved
+GAP. These supporting checks do not establish native release acceptance.
+
+The 2026-10-14 [scoped integration record](v1-integration-35-37-107.md)
+supersedes the older absence-of-native-environment observations below: candidate
+`48c1999caf30c0e36d31e65f530fa9c67e506d31` was exercised natively on Debian 13
+amd64 and FreeBSD 14.5 amd64 with PostgreSQL/tools 16.15. Its four accepted
+initialization/FreeBSD repairs are inherited, not newly implemented here.
+Those were static **development** builds (`Version=dev`, `ExactRelease=false`),
+not published release verification and not execution of the current candidate.
+
+Everything below is retained historical evidence from the October checkpoint.
+Its “current” commands, environments and blocker statements apply to that
+checkpoint only; they must not be used as a present runtime inventory.
+
+## Historical October implementation and TDD evidence
 
 - CLI `-recover-admin EMAIL` accepts a password and matching confirmation on stdin,
   resets only an existing enabled Admin, enforces the saved password policy, forces
@@ -60,7 +120,7 @@ uses that upgraded installation. See `docs/v1-integration-19-107.md` for integra
 commands, catalog findings and remaining limitations. The earlier branch-only
 results below retain their original provenance.
 
-### Current commands/results
+### Historical October commands/results
 
 The native disposable PostgreSQL 18.6 cluster is on port **55507**. Its existing
 empty test extension was enabled without touching host extension files:
@@ -132,7 +192,7 @@ migrations (now production embedded migrations). Neither failed attempt counts a
 acceptance. Native browser harness development also corrected an ambiguous button
 selector and supplied the browser's real Origin header in HTTP form submissions.
 
-### Current external acceptance gates
+### Historical October external acceptance gates
 
 1. Published candidate tag/commit, target architecture list, actual Linux/FreeBSD
    artifacts and their independently published checksums are still needed.
@@ -314,6 +374,10 @@ CLI/startup, production HTTP + disposable DB, and disposable installation/servic
 command seams. New regression automation is pending that confirmation.
 
 ## Exact acceptance gaps and external prerequisites
+
+These checkpoint gaps are retained as history; the current disposition above
+and [current evidence ledger](v1-ticket-107-evidence.md) supersede their matrix
+selection and verification statuses.
 
 | Gate | Remaining evidence / input needed |
 | --- | --- |

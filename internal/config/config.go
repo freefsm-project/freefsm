@@ -1,7 +1,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -60,9 +62,30 @@ type Config struct {
 }
 
 func Load() (*Config, error) {
-	godotenv.Load()
+	if err := loadEnvFile(".env", true); err != nil {
+		return nil, err
+	}
 	if err := credentials.ValidateConfiguration(); err != nil {
 		return nil, err
+	}
+	dbPort, err := boundedEnvInt64("FREEFSM_DB_PORT", 5432, 65535)
+	if err != nil {
+		return nil, err
+	}
+	// The guarded upload reader adds 1 MiB of multipart overhead and one
+	// overflow-detection byte. Keep that budget representable as an int64.
+	maxUploadSize, err := boundedEnvInt64("FREEFSM_MAX_UPLOAD_SIZE", 26214400, math.MaxInt64-(1<<20)-1)
+	if err != nil {
+		return nil, err
+	}
+	logLevel := "info"
+	if raw, ok := os.LookupEnv("FREEFSM_LOG_LEVEL"); ok {
+		switch raw {
+		case "debug", "info", "warn", "error":
+			logLevel = raw
+		default:
+			return nil, fmt.Errorf("FREEFSM_LOG_LEVEL must be debug, info, warn or error")
+		}
 	}
 	uploadDefault := "/var/lib/freefsm/uploads"
 	if runtime.GOOS == "freebsd" {
@@ -71,24 +94,23 @@ func Load() (*Config, error) {
 
 	cfg := &Config{
 		DBHost:        getEnv("FREEFSM_DB_HOST", "localhost"),
-		DBPort:        getEnvInt("FREEFSM_DB_PORT", 5432),
+		DBPort:        int(dbPort),
 		DBName:        getEnv("FREEFSM_DB_NAME", "freefsm"),
 		DBUser:        getEnv("FREEFSM_DB_USER", "freefsm"),
 		DBPassword:    getEnv("FREEFSM_DB_PASSWORD", ""),
 		DBSSLMode:     getEnv("FREEFSM_DB_SSLMODE", "disable"),
 		Addr:          getEnv("FREEFSM_ADDR", ":3000"),
-		LogLevel:      getEnv("FREEFSM_LOG_LEVEL", "info"),
+		LogLevel:      logLevel,
 		LogFile:       getEnv("FREEFSM_LOG_FILE", ""),
 		SessionSecret: getEnv("FREEFSM_SESSION_SECRET", ""),
 		SetupToken:    getEnv("FREEFSM_SETUP_TOKEN", ""),
 		PublicURL:     strings.TrimRight(getEnv("FREEFSM_PUBLIC_URL", ""), "/"),
 		UploadDir:     getEnv("FREEFSM_UPLOAD_DIR", uploadDefault),
-		MaxUploadSize: getEnvInt64("FREEFSM_MAX_UPLOAD_SIZE", 26214400),
+		MaxUploadSize: maxUploadSize,
 		TileURL:       getEnv("FREEFSM_TILE_URL", "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"),
 		GeocoderURL:   strings.TrimRight(getEnv("FREEFSM_GEOCODER_URL", ""), "/"),
 	}
 	cfg.StateDir = getEnv("FREEFSM_STATE_DIR", filepath.Join(filepath.Dir(filepath.Clean(cfg.UploadDir)), "state"))
-	var err error
 	cfg.API, err = loadAPIConfig()
 	if err != nil {
 		return nil, err
@@ -155,22 +177,39 @@ func getEnv(key, def string) string {
 	return def
 }
 
-func getEnvInt(key string, def int) int {
-	if v := os.Getenv(key); v != "" {
-		n, err := strconv.Atoi(v)
-		if err == nil {
-			return n
-		}
-	}
-	return def
+// LoadFile loads an explicitly selected configuration file, preserving existing
+// environment values. Parser errors can contain credentials, so neither their
+// text nor their error chain may escape this boundary.
+func LoadFile(path string) error {
+	return loadEnvFile(path, false)
 }
 
-func getEnvInt64(key string, def int64) int64 {
-	if v := os.Getenv(key); v != "" {
-		n, err := strconv.ParseInt(v, 10, 64)
-		if err == nil {
-			return n
+func loadEnvFile(path string, optional bool) error {
+	err := godotenv.Load(path)
+	if err == nil {
+		return nil
+	}
+	if optional && errors.Is(err, os.ErrNotExist) {
+		// A dangling symlink is an existing, broken configuration, not absence.
+		if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
+			return nil
 		}
 	}
-	return def
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) {
+		return fmt.Errorf("cannot read configuration file; check its path and read permissions")
+	}
+	return fmt.Errorf("invalid configuration file syntax; check assignments and quoting")
+}
+
+func boundedEnvInt64(key string, def, max int64) (int64, error) {
+	raw, supplied := os.LookupEnv(key)
+	if !supplied {
+		return def, nil
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 1 || n > max {
+		return 0, fmt.Errorf("%s must be an integer between 1 and %d", key, max)
+	}
+	return n, nil
 }
