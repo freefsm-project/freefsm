@@ -25,20 +25,42 @@ const {chromium} = require('playwright-core');
   await page.goto(base+period);
   async function loseThenReconcile(suffix,button){
    const fields=await page.locator(`form[action$="/${suffix}"]`).evaluate(f=>Object.fromEntries([...new FormData(f)].filter(([key])=>['csrf_token','review_hash','operation_key','invoice_id'].includes(key))));
-   let delivered;const committed=new Promise(resolve=>{delivered=resolve;});
+   // Keep interception installed for this page's lifetime. Disabling it as
+   // the POST fails can strand Chromium's concurrent save-status request.
+   // The explicit replay below uses the API client, outside this route.
+   let receiptURL;
    await page.route('**'+period+'/'+suffix,async route=>{
     if(route.request().method()!=='POST')return route.continue();
+    assert.ok(!receiptURL,'the browser must dispatch the reviewed command only once');
+    const action=route.request().headers()['x-freefsm-action'];
+    assert.ok(action,'the browser must submit a save-action identity');
+    receiptURL=base+'/save-actions/'+action;
     const result=await route.fetch({maxRedirects:0});assert.equal(result.status(),303);
-    await route.abort('failed');delivered();
+    await route.abort('failed');
    });
-   await page.getByRole('button',{name:button,exact:true}).click();await committed;
-   await page.unroute('**'+period+'/'+suffix);
+   const [receipt,documentResponse]=await Promise.all([
+    page.waitForResponse(r=>r.url()===receiptURL).then(async r=>{
+     assert.equal(r.status(),200);
+     return r.json();
+    }),
+    page.waitForResponse(r=>r.url()===base+period && r.request().isNavigationRequest()),
+    page.getByRole('button',{name:button,exact:true}).click(),
+   ]);
+   assert.equal(receipt.disposition,'saved');
+   assert.equal(receipt.location,period);
+   assert.equal(documentResponse.status(),200);
    await page.getByRole('button',{name:button,exact:true}).waitFor({state:'detached'});
-   await page.getByText(/Generation receipt: Invoice/).waitFor();
-   assert.match(await page.content(),/Generation receipt: Invoice/);
+   const persisted=await page.context().request.get(base+'/test/generation');
+   assert.equal(persisted.status(),200);
+   const {invoice,predecessor}=await persisted.json();
+   assert.equal(predecessor,suffix==='replace'?Number(fields.invoice_id):0);
+   assert.ok(invoice>0 && invoice!==predecessor);
+   const receiptText=`Generation receipt: Invoice ${invoice}. Invoice access and actions require separate permissions.`;
+   await page.getByText(receiptText,{exact:true}).waitFor();
    const replay=await page.context().request.post(base+period+'/'+suffix,{form:fields,headers:{'Sec-Fetch-Site':'same-origin'},maxRedirects:0});
-   assert.equal(replay.status(),303,await replay.text());
+   assert.equal(replay.status(),303);
    await page.reload();
+   await page.getByText(receiptText,{exact:true}).waitFor();
   }
   await loseThenReconcile('retry','Retry reviewed obligation');
   assert.equal(await page.getByRole('button',{name:'Retry reviewed obligation',exact:true}).count(),0);
