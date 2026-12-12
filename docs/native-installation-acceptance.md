@@ -1,6 +1,13 @@
 # Native installation acceptance — #107
 
-## Current disposition — 2026-12-07
+## Published disposition
+
+[#107 closed after public qualification](https://github.com/freefsm-project/freefsm/issues/107#issuecomment-7565541040)
+of `v1.0.0-rc.1` on Debian 13 amd64 and FreeBSD 14.5 amd64 with PostgreSQL
+16.15. The [final report and failure/skip ledger](https://github.com/freefsm-project/freefsm/issues/107#issuecomment-7565525741)
+supersede the prepublication status below. The separate #94 caveat remains open.
+
+## Historical disposition — 2026-12-07
 
 **#107 remains open; published-release qualification remains pending and release
 acceptance is blocked.** The [intended release support matrix](../deploy/README.md#intended-release-support-matrix)

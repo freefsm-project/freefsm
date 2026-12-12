@@ -1,7 +1,6 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -14,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/freefsm-project/freefsm/internal/credentials"
-	"github.com/joho/godotenv"
 )
 
 var (
@@ -62,8 +60,27 @@ type Config struct {
 }
 
 func Load() (*Config, error) {
-	if err := loadEnvFile(".env", true); err != nil {
-		return nil, err
+	return LoadWithFile("")
+}
+
+// LoadWithFile fills missing environment values from the selected file, then
+// .env. Validate both files against the final, precedence-resolved roots.
+func LoadWithFile(path string) (*Config, error) {
+	var files []configFile
+	for _, source := range []struct {
+		path     string
+		optional bool
+	}{{path, false}, {".env", true}} {
+		if source.path == "" {
+			continue
+		}
+		file, err := loadEnvFile(source.path, source.optional)
+		if err != nil {
+			return nil, err
+		}
+		if file != nil {
+			files = append(files, *file)
+		}
 	}
 	if err := credentials.ValidateConfiguration(); err != nil {
 		return nil, err
@@ -111,6 +128,9 @@ func Load() (*Config, error) {
 		GeocoderURL:   strings.TrimRight(getEnv("FREEFSM_GEOCODER_URL", ""), "/"),
 	}
 	cfg.StateDir = getEnv("FREEFSM_STATE_DIR", filepath.Join(filepath.Dir(filepath.Clean(cfg.UploadDir)), "state"))
+	if err := validateConfigPlacement(files, cfg.UploadDir, cfg.StateDir); err != nil {
+		return nil, err
+	}
 	cfg.API, err = loadAPIConfig()
 	if err != nil {
 		return nil, err
@@ -121,6 +141,15 @@ func Load() (*Config, error) {
 	}
 	if cfg.SetupToken == "" {
 		return nil, fmt.Errorf("FREEFSM_SETUP_TOKEN is required")
+	}
+	if cfg.SessionSecret == "generate-a-random-secret-here" {
+		return nil, fmt.Errorf("replace the sample FREEFSM_SESSION_SECRET with a generated secret")
+	}
+	if cfg.SetupToken == "generate-a-random-setup-token-here" {
+		return nil, fmt.Errorf("replace the sample FREEFSM_SETUP_TOKEN with a generated token")
+	}
+	if cfg.DBPassword == "changeme" {
+		return nil, fmt.Errorf("replace the sample FREEFSM_DB_PASSWORD with the configured database password")
 	}
 	if cfg.PublicURL != "" {
 		parsed, err := url.Parse(cfg.PublicURL)
@@ -175,31 +204,6 @@ func getEnv(key, def string) string {
 		return v
 	}
 	return def
-}
-
-// LoadFile loads an explicitly selected configuration file, preserving existing
-// environment values. Parser errors can contain credentials, so neither their
-// text nor their error chain may escape this boundary.
-func LoadFile(path string) error {
-	return loadEnvFile(path, false)
-}
-
-func loadEnvFile(path string, optional bool) error {
-	err := godotenv.Load(path)
-	if err == nil {
-		return nil
-	}
-	if optional && errors.Is(err, os.ErrNotExist) {
-		// A dangling symlink is an existing, broken configuration, not absence.
-		if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
-			return nil
-		}
-	}
-	var pathErr *os.PathError
-	if errors.As(err, &pathErr) {
-		return fmt.Errorf("cannot read configuration file; check its path and read permissions")
-	}
-	return fmt.Errorf("invalid configuration file syntax; check assignments and quoting")
 }
 
 func boundedEnvInt64(key string, def, max int64) (int64, error) {

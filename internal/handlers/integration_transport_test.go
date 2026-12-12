@@ -2,12 +2,17 @@ package handlers
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -105,13 +110,29 @@ func TestProviderFailureCannotDiscloseStoredCredentialHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
+	rejected := make(chan bool, 1)
 	go func() {
+		ok := false
+		defer func() { rejected <- ok }()
 		conn, e := listener.Accept()
 		if e != nil {
 			return
 		}
 		defer conn.Close()
-		_, _ = io.WriteString(conn, "550 smtp-provider-secret-canary provider diagnostic\r\n")
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		p := textproto.NewConn(conn)
+		if p.PrintfLine("220 test smtp") != nil {
+			return
+		}
+		hello, e := p.ReadLine()
+		if e != nil || !strings.HasPrefix(hello, "EHLO ") || p.PrintfLine("250 test smtp") != nil {
+			return
+		}
+		from, e := p.ReadLine()
+		if e != nil || from != "MAIL FROM:<sender@example.com>" {
+			return
+		}
+		ok = p.PrintfLine("550 smtp-provider-secret-canary %s provider diagnostic", encrypted) == nil
 	}()
 	if _, err := pool.Exec(ctx, `UPDATE company_settings SET smtp_host='127.0.0.1',smtp_port=$1,smtp_from='sender@example.com',smtp_password=$2`, listener.Addr().(*net.TCPAddr).Port, encrypted); err != nil {
 		t.Fatal(err)
@@ -120,12 +141,58 @@ func TestProviderFailureCannotDiscloseStoredCredentialHTTP(t *testing.T) {
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.AddCookie(sessionCookie(t, ctx, sessions, admin))
 	w := httptest.NewRecorder()
+	logs := captureMailTestLogs(t)
 	router.ServeHTTP(w, r)
-	if w.Code != 503 || strings.Contains(w.Body.String(), "smtp-provider-secret-canary") || strings.Contains(w.Body.String(), "accepted the test") {
-		t.Fatalf("unsafe provider error: %d %s", w.Code, w.Body.String())
+	select {
+	case ok := <-rejected:
+		if !ok {
+			t.Fatal("SMTP provider did not reject the expected envelope sender")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("test-email request did not reach SMTP provider")
+	}
+	if w.Code != 503 || !strings.Contains(w.Body.String(), "Transport submission was not confirmed") {
+		t.Fatalf("unexpected provider failure response: %d", w.Code)
+	}
+	output := fmt.Sprint(w.Header(), w.Body.String(), logs())
+	for _, secret := range []string{"smtp-provider-secret-canary", encrypted} {
+		if strings.Contains(output, secret) {
+			t.Fatal("provider diagnostic leaked into response or logs")
+		}
 	}
 	var leaked bool
-	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM authorization_audit WHERE detail::text LIKE '%smtp-provider-secret-canary%')`).Scan(&leaked); err != nil || leaked {
+	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM authorization_audit a WHERE to_jsonb(a)::text LIKE '%smtp-provider-secret-canary%' OR strpos(to_jsonb(a)::text, $1) > 0)`, encrypted).Scan(&leaked); err != nil || leaked {
 		t.Fatalf("provider diagnostic leaked into audit: %v", err)
+	}
+	var failed int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM authorization_audit WHERE action='configuration.mail.test' AND detail->>'phase'='not_confirmed'`).Scan(&failed); err != nil || failed != 1 {
+		t.Fatalf("expected one unconfirmed submission audit record: %v", err)
+	}
+}
+
+// These tests already require process-exclusive environment changes (t.Setenv).
+// Restore both logging APIs because slog.SetDefault also changes the log bridge.
+func captureMailTestLogs(t *testing.T) func() string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "application.log")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger, writer, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewTextHandler(file, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() {
+		slog.SetDefault(logger)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+		file.Close()
+	})
+	return func() string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
 	}
 }

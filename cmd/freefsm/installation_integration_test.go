@@ -149,6 +149,54 @@ func runInstallationCLI(binary string, env []string, input string, args ...strin
 	return cmd.CombinedOutput()
 }
 
+func TestStartupRequiresBoundListenerBeforeWorkers(t *testing.T) {
+	binary, env, db := installationFixture(t)
+	ctx := context.Background()
+	if err := database.RunMigrations(ctx, db.Config().ConnString(), database.MigrationFS()); err != nil {
+		t.Fatal(err)
+	}
+	// A statement trigger observes an export worker's first claim even when
+	// the queue is empty. nextval also survives a cancelled transaction.
+	if _, err := db.Exec(ctx, `
+		CREATE SEQUENCE worker_claims;
+		CREATE FUNCTION count_worker_claim() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN PERFORM nextval('worker_claims'); RETURN NULL; END $$;
+		CREATE TRIGGER observe_worker_claim BEFORE UPDATE OF state ON export_jobs
+		FOR EACH STATEMENT EXECUTE FUNCTION count_worker_claim()`); err != nil {
+		t.Fatal(err)
+	}
+	workerRan := func() bool {
+		t.Helper()
+		var started bool
+		if err := db.QueryRow(ctx, `SELECT is_called FROM worker_claims`).Scan(&started); err != nil {
+			t.Fatal(err)
+		}
+		return started
+	}
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+	for _, addr := range []string{"invalid-address-canary", occupied.Addr().String()} {
+		output, err := runInstallationCLI(binary, append(env, "FREEFSM_ADDR="+addr), "")
+		if err == nil || !bytes.Contains(output, []byte("cannot bind FREEFSM_ADDR")) {
+			t.Fatalf("expected nonzero exit with bind diagnostic: %v: %s", err, output)
+		}
+		if bytes.Contains(output, []byte(addr)) || bytes.Contains(output, []byte("listening")) || workerRan() {
+			t.Fatal("failed bind disclosed the address, announced readiness or allowed an export claim")
+		}
+	}
+	startInstallationHTTP(t, binary, env)
+	deadline := time.Now().Add(5 * time.Second)
+	for !workerRan() {
+		if time.Now().After(deadline) {
+			t.Fatal("worker did not claim after successful bind")
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
 func TestStartupRejectsMissingToolsBeforeBootstrap(t *testing.T) {
 	binary, env, db := installationFixture(t)
 	env = append(env, "PATH="+t.TempDir())
@@ -269,6 +317,27 @@ func TestInstallationStoredCredentialKeyPreflight(t *testing.T) {
 	}
 	t.Run("original-key", func(t *testing.T) {
 		startInstallationHTTP(t, binary, append(env, "FREEFSM_CREDENTIAL_KEYS="+originalKey))
+	})
+	t.Run("lossless-rotation-and-new-only-restart", func(t *testing.T) {
+		ring := "FREEFSM_CREDENTIAL_KEYS=" + wrongKey + "," + originalKey
+		for _, action := range []string{"rotate", "verify-active"} {
+			if _, err := runInstallationCLI(binary, append(env, ring), "", "-credentials", action); err != nil {
+				t.Fatalf("%s failed: %v", action, err)
+			}
+		}
+		newOnly := append(env, "FREEFSM_CREDENTIAL_KEYS="+wrongKey)
+		t.Run("serve", func(t *testing.T) { startInstallationHTTP(t, binary, newOnly) })
+		if _, err := runInstallationCLI(binary, newOnly, "", "-credentials", "verify-active"); err != nil {
+			t.Fatalf("active-only verification after restart: %v", err)
+		}
+		var stored string
+		if err := db.QueryRow(ctx, `SELECT smtp_password FROM company_settings`).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("FREEFSM_CREDENTIAL_KEYS", wrongKey)
+		if plain, err := credentials.OpenActive(stored); err != nil || plain != password {
+			t.Fatal("rotation or restart lost the retained SMTP password")
+		}
 	})
 	if _, err := db.Exec(ctx, `UPDATE company_settings SET smtp_password=''`); err != nil {
 		t.Fatal(err)

@@ -23,10 +23,7 @@ func TestNativeFileParserContract(t *testing.T) {
 			if err := os.WriteFile("native.conf", []byte("FREEFSM_LOG_FILE="+tc.value+"\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if err := LoadFile("native.conf"); err != nil {
-				t.Fatal(err)
-			}
-			cfg, err := Load()
+			cfg, err := LoadWithFile("native.conf")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -59,10 +56,7 @@ func TestNativeEnvironmentPrecedesBothFiles(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := LoadFile("native.conf"); err != nil {
-				t.Fatal(err)
-			}
-			cfg, err := Load()
+			cfg, err := LoadWithFile("native.conf")
 			if err != nil {
 				t.Fatal(err)
 			}

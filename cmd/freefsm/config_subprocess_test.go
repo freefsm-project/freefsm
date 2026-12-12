@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -28,6 +29,8 @@ func TestConfigurationFailsBeforeStartup(t *testing.T) {
 	for _, tc := range []struct {
 		name, setting, file, contents, want string
 		explicit, directory, unreadable     bool
+		mode                                os.FileMode
+		fifo, recovery                      bool
 	}{
 		{name: "port", setting: "FREEFSM_DB_PORT=port-canary", want: "FREEFSM_DB_PORT"},
 		{name: "empty-port", setting: "FREEFSM_DB_PORT=", want: "FREEFSM_DB_PORT"},
@@ -44,13 +47,27 @@ func TestConfigurationFailsBeforeStartup(t *testing.T) {
 		{name: "explicit-log", file: "settings.conf", contents: "FREEFSM_LOG_LEVEL=erorr-canary\n", explicit: true, want: "FREEFSM_LOG_LEVEL"},
 		{name: "explicit-unreadable", file: "private-canary.conf", contents: "FREEFSM_DB_PASSWORD=secret-canary\n", explicit: true, unreadable: true, want: "cannot read configuration file"},
 		{name: "dotenv-unreadable", file: ".env", contents: "FREEFSM_DB_PASSWORD=secret-canary\n", unreadable: true, want: "cannot read configuration file"},
+		{name: "explicit-group-writable", file: "settings-canary.conf", contents: "FREEFSM_DB_PASSWORD=secret-canary\n", explicit: true, mode: 0660, want: "configuration file permissions"},
+		{name: "dotenv-world-readable", file: ".env", contents: "FREEFSM_DB_PASSWORD=secret-canary\n", mode: 0644, want: "configuration file permissions"},
+		{name: "explicit-fifo", file: "fifo-canary.conf", explicit: true, fifo: true, want: "cannot read configuration file"},
+		{name: "dotenv-fifo", file: ".env", fifo: true, want: "cannot read configuration file"},
+		{name: "placeholder-session", setting: "FREEFSM_SESSION_SECRET=generate-a-random-secret-here", want: "replace the sample FREEFSM_SESSION_SECRET"},
+		{name: "placeholder-setup", setting: "FREEFSM_SETUP_TOKEN=generate-a-random-setup-token-here", want: "replace the sample FREEFSM_SETUP_TOKEN"},
+		{name: "placeholder-db", setting: "FREEFSM_DB_PASSWORD=changeme", want: "replace the sample FREEFSM_DB_PASSWORD"},
+		{name: "explicit-upload", file: "settings-canary.conf", contents: "# secret-canary\n", explicit: true, setting: "FREEFSM_UPLOAD_DIR=.", want: "outside FREEFSM_UPLOAD_DIR"},
+		{name: "recovery-explicit-upload", file: "settings-canary.conf", contents: "# secret-canary\n", explicit: true, recovery: true, setting: "FREEFSM_UPLOAD_DIR=.", want: "outside FREEFSM_UPLOAD_DIR"},
+		{name: "dotenv-state", file: ".env", contents: "# secret-canary\n", setting: "FREEFSM_STATE_DIR=.", want: "outside FREEFSM_UPLOAD_DIR"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.unreadable && os.Geteuid() == 0 {
 				t.Skip("unreadable-file control requires an unprivileged test process")
 			}
 			root := t.TempDir()
-			if tc.directory {
+			if tc.fifo {
+				if err := syscall.Mkfifo(filepath.Join(root, tc.file), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else if tc.directory {
 				if err := os.Mkdir(filepath.Join(root, tc.file), 0700); err != nil {
 					t.Fatal(err)
 				}
@@ -63,12 +80,20 @@ func TestConfigurationFailsBeforeStartup(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				if tc.mode != 0 {
+					if err := os.Chmod(filepath.Join(root, tc.file), tc.mode); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			var args []string
 			if tc.explicit {
 				args = []string{"-config", tc.file}
+			}
+			if tc.recovery {
+				args = append(args, "-recover-admin", "admin@example.test")
 			}
 			cmd := exec.CommandContext(ctx, binary, args...)
 			cmd.Dir = root
@@ -89,7 +114,7 @@ func TestConfigurationFailsBeforeStartup(t *testing.T) {
 			if !strings.Contains(text, tc.want) {
 				t.Fatalf("missing actionable diagnostic %q:\n%s", tc.want, text)
 			}
-			if strings.Contains(text, "canary") {
+			if strings.Contains(text, "canary") || strings.Contains(text, "generate-a-random") || strings.Contains(text, "changeme") {
 				t.Fatalf("configuration failure disclosed sensitive content:\n%s", text)
 			}
 			if strings.Contains(text, "starting freefsm") || strings.Contains(text, "listening") {

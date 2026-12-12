@@ -8,6 +8,7 @@ import (
 	"flag"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -51,19 +52,23 @@ func run() error {
 	seedFlag := flag.Bool("seed", false, "seed demo data and exit")
 	recoverAdmin := flag.String("recover-admin", "", "reset an existing enabled Admin by email; read password and confirmation from stdin, then exit")
 	workflowPreflight := flag.String("workflow-preflight", "", "write pre-044 workflow evidence to a new restricted JSON file and exit")
+	var credentialAction string
+	flag.Func("credentials", "operator SMTP credential maintenance: inventory, migrate (private JSON stdin), rotate, or verify-active; stop the service first", func(action string) error {
+		if action == "" {
+			return errors.New("select a credentials operation")
+		}
+		credentialAction = action
+		return nil
+	})
 	flag.Parse()
+	if credentialAction != "" && (*workflowPreflight != "" || *seedFlag || *recoverAdmin != "" || flag.NArg() != 0) {
+		return errors.New("-credentials cannot be combined with another operation or positional arguments")
+	}
 	if *recoverAdmin != "" && *seedFlag {
 		return errors.New("-recover-admin cannot be combined with -seed")
 	}
 
-	if *configFile != "" {
-		if err := config.LoadFile(*configFile); err != nil {
-			slog.Error("load config file", "error", err)
-			return err
-		}
-	}
-
-	cfg, err := config.Load()
+	cfg, err := config.LoadWithFile(*configFile)
 	if err != nil {
 		slog.Error("config", "error", err)
 		return err
@@ -82,6 +87,9 @@ func run() error {
 	}
 
 	var logWriter io.Writer = os.Stdout
+	if credentialAction != "" {
+		logWriter = os.Stderr // Reserve stdout for the secret-free JSON inventory.
+	}
 	if cfg.LogFile != "" {
 		if err := os.MkdirAll(filepath.Dir(cfg.LogFile), 0755); err != nil {
 			slog.Error("create log directory", "error", err)
@@ -93,7 +101,7 @@ func run() error {
 			return err
 		}
 		defer f.Close()
-		logWriter = io.MultiWriter(os.Stdout, f)
+		logWriter = io.MultiWriter(logWriter, f)
 	}
 
 	logger := slog.New(slog.NewTextHandler(logWriter, &slog.HandlerOptions{Level: logLevel}))
@@ -134,6 +142,9 @@ func run() error {
 		return err
 	}
 	defer manager.Shutdown()
+	if credentialAction != "" {
+		return runCredentialMaintenance(context.Background(), cfg.DSN(), control, credentialAction, os.Stdin, os.Stdout)
+	}
 	if err := manager.Recover(context.Background()); err != nil {
 		return err
 	}
@@ -270,6 +281,11 @@ func run() error {
 		Sender:  delivery.NewSMTPSender(workerEmail),
 		Hook:    statusflow.NewAcceptanceHook(statusflow.New(db.Pool)),
 	}
+	srv := newHTTPServer(cfg.Addr, applicationHandler)
+	listener, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		return errors.New("cannot bind FREEFSM_ADDR; check the TCP address, port availability and service permissions")
+	}
 	startupRelease()
 	startupUnlock()
 	workerDone := make(chan struct{})
@@ -301,11 +317,10 @@ func run() error {
 		}
 	}()
 
-	srv := newHTTPServer(cfg.Addr, applicationHandler)
 	serverErr := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "addr", cfg.Addr)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		slog.Info("listening", "addr", listener.Addr())
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErr <- err
 		}
 	}()

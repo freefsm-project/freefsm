@@ -17,6 +17,7 @@ import (
 	apiv1 "github.com/freefsm-project/freefsm/internal/api/v1"
 	"github.com/freefsm-project/freefsm/internal/authorization"
 	"github.com/freefsm-project/freefsm/internal/config"
+	"github.com/freefsm-project/freefsm/internal/credentials"
 	"github.com/freefsm-project/freefsm/internal/instancecontrol"
 )
 
@@ -206,12 +207,15 @@ func TestMailSettingsSecretsAndAtomicFailuresHTTP(t *testing.T) {
 	pool, _, router, sessions, _, admin := permissionHTTPFixture(t)
 	ctx := context.Background()
 	cookie := sessionCookie(t, ctx, sessions, admin)
+	const plaintext = "canary-secret-26"
+	var responses strings.Builder
 	request := func(method string, form url.Values) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "/settings/mail", strings.NewReader(form.Encode()))
 		r.AddCookie(cookie)
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, r)
+		fmt.Fprintln(&responses, w.Header(), w.Body.String())
 		return w
 	}
 	revision := func() string {
@@ -219,26 +223,24 @@ func TestMailSettingsSecretsAndAtomicFailuresHTTP(t *testing.T) {
 		w := request("GET", nil)
 		m := regexp.MustCompile(`name="revision" value="([^"]+)"`).FindStringSubmatch(w.Body.String())
 		if len(m) != 2 {
-			t.Fatalf("missing revision: %d %s", w.Code, w.Body.String())
+			t.Fatalf("missing revision: %d", w.Code)
 		}
 		return m[1]
 	}
-	form := url.Values{"revision": {revision()}, "smtp_host": {"localhost"}, "smtp_port": {"2525"}, "smtp_from": {"sender@example.com"}, "smtp_password": {"canary-secret-26"}}
+	form := url.Values{"revision": {revision()}, "smtp_host": {"localhost"}, "smtp_port": {"2525"}, "smtp_from": {"sender@example.com"}, "smtp_password": {plaintext}}
 	form.Set("invoice_email_html", "<p>Reviewed HTML template</p>")
 	t.Setenv("FREEFSM_CREDENTIAL_KEYS", "")
+	logs := captureMailTestLogs(t)
 	if w := request("POST", form); w.Code != 503 {
-		t.Fatalf("missing key must reject save: %d %s", w.Code, w.Body.String())
+		t.Fatalf("missing key must reject save: %d", w.Code)
 	}
 	t.Setenv("FREEFSM_CREDENTIAL_KEYS", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 	if w := request("POST", form); w.Code != 303 {
-		t.Fatalf("save: %d %s", w.Code, w.Body.String())
+		t.Fatalf("save: %d", w.Code)
 	}
 	body := request("GET", nil).Body.String()
 	if !strings.Contains(body, "Reviewed HTML template") {
 		t.Fatal("HTML template not preserved")
-	}
-	if strings.Contains(body, "canary-secret") {
-		t.Fatal("secret disclosed")
 	}
 	var stored string
 	if err := pool.QueryRow(ctx, `SELECT smtp_password FROM company_settings LIMIT 1`).Scan(&stored); err != nil {
@@ -252,16 +254,37 @@ func TestMailSettingsSecretsAndAtomicFailuresHTTP(t *testing.T) {
 	}
 	t.Setenv("FREEFSM_CREDENTIAL_KEYS", "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 	form.Set("revision", revision())
-	form.Set("smtp_password", "")
+	form.Del("smtp_password")
+	form.Set("smtp_port", "2526")
 	if w := request("POST", form); w.Code != 303 {
-		t.Fatalf("lossless key rotation: %d %s", w.Code, w.Body.String())
+		t.Fatalf("lossless key rotation: %d", w.Code)
 	}
 	t.Setenv("FREEFSM_CREDENTIAL_KEYS", "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	var rotated string
+	var port int
+	if err := pool.QueryRow(ctx, `SELECT smtp_password, smtp_port FROM company_settings LIMIT 1`).Scan(&rotated, &port); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := credentials.Open(rotated); err != nil || got != plaintext || port != 2526 {
+		t.Fatal("unrelated mail save did not preserve the original credential under the current key")
+	}
 	if strings.Contains(request("GET", nil).Body.String(), "key unavailable") {
 		t.Fatal("saved secret still requires retired live key")
 	}
 	form.Set("revision", revision())
 	form.Set("smtp_password", "")
+	form.Set("smtp_port", "2527")
+	if w := request("POST", form); w.Code != 303 {
+		t.Fatalf("save with blank password: %d", w.Code)
+	}
+	var afterBlank string
+	if err := pool.QueryRow(ctx, `SELECT smtp_password, smtp_port FROM company_settings LIMIT 1`).Scan(&afterBlank, &port); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := credentials.Open(afterBlank); err != nil || got != plaintext || port != 2527 {
+		t.Fatal("blank password did not preserve the original credential on mail settings save")
+	}
+	form.Set("revision", revision())
 	form.Set("smtp_host", "replacement.example")
 	if _, err := pool.Exec(ctx, `CREATE FUNCTION reject_integration_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected audit failure'; END $$; CREATE TRIGGER reject_integration_audit BEFORE INSERT ON authorization_audit FOR EACH ROW EXECUTE FUNCTION reject_integration_audit()`); err != nil {
 		t.Fatal(err)
@@ -271,6 +294,16 @@ func TestMailSettingsSecretsAndAtomicFailuresHTTP(t *testing.T) {
 	}
 	if body := request("GET", nil).Body.String(); strings.Contains(body, "replacement.example") || !strings.Contains(body, "localhost") {
 		t.Fatal("failed save changed configuration")
+	}
+	output := responses.String() + logs()
+	for _, secret := range []string{plaintext, stored, rotated, afterBlank} {
+		if strings.Contains(output, secret) {
+			t.Fatal("mail settings response or logs disclosed SMTP credential")
+		}
+		var leaked bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM authorization_audit a WHERE strpos(to_jsonb(a)::text, $1) > 0)`, secret).Scan(&leaked); err != nil || leaked {
+			t.Fatalf("mail settings audit credential check failed: %v", err)
+		}
 	}
 }
 

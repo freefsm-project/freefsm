@@ -17,7 +17,8 @@ func TestMailMapUpgradePreservesRecordedFacts(t *testing.T) {
 	if err := db.Migrate(ctx, legacyPreflightFS(t)); err != nil {
 		t.Fatal(err)
 	}
-	_, err := db.Pool.Exec(ctx, `UPDATE company_settings SET smtp_host='old-provider.example',smtp_password='legacy-format',map_tile_url='https://old-tiles.example/{z}/{x}/{y}',geocoder_url='https://old-geocoder.example';
+	const knownLegacy = " AESGCM:mail"
+	_, err := db.Pool.Exec(ctx, `UPDATE company_settings SET smtp_host='old-provider.example',smtp_password=' AESGCM:mail',map_tile_url='https://old-tiles.example/{z}/{x}/{y}',geocoder_url='https://old-geocoder.example';
  INSERT INTO users(id,company_id,email,name,password_hash,role) SELECT 902,id,'migration@test','Migration','hash','admin' FROM companies LIMIT 1;
  INSERT INTO customers(id,company_id,display_name) SELECT 902,id,'Historical address owner' FROM companies LIMIT 1;
  INSERT INTO locations(id,company_id,object_type,object_id,title,address_1,latitude,longitude,geocoded_at,geocode_source) SELECT 902,id,'customer',902,'Historical location','Original address',40.5,-70.5,'2020-01-01','old provider' FROM companies LIMIT 1;
@@ -46,12 +47,29 @@ func TestMailMapUpgradePreservesRecordedFacts(t *testing.T) {
 	}
 	s, l, d := snapshot()
 	warnings, err := db.IntegrationPreflight(ctx)
-	if err != nil || len(warnings) == 0 {
+	if err == nil || !strings.Contains(err.Error(), "explicit review") {
 		t.Fatalf("legacy preflight did not require review: %v %v", warnings, err)
 	}
-	if strings.Contains(strings.Join(warnings, " "), "legacy-format") {
+	if strings.Contains(err.Error()+strings.Join(warnings, " "), knownLegacy) {
 		t.Fatal("preflight disclosed credential")
 	}
+	// No schema change is authorized until the original value and writer
+	// are positively identified. Validate unrelated facts before rebasing
+	// the settings snapshot on its intentionally encrypted representation.
+	t.Setenv("FREEFSM_CREDENTIAL_KEYS", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	records, err := db.CredentialMaintenance(ctx, "inventory", nil)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("inventory: %v", err)
+	}
+	review := LegacyCredentialReview{ID: records[0].ID, Revision: records[0].Revision, Source: "pre-v1-smtp-plaintext", ExpectedPassword: knownLegacy}
+	if _, err := db.CredentialMaintenance(ctx, "migrate", []LegacyCredentialReview{review}); err != nil {
+		t.Fatal(err)
+	}
+	var unchanged bool
+	if err := db.Pool.QueryRow(ctx, `SELECT (to_jsonb(s)-'smtp_password')=($1::jsonb-'smtp_password') FROM (SELECT `+settingsColumns+` FROM company_settings LIMIT 1) s`, s).Scan(&unchanged); err != nil || !unchanged {
+		t.Fatal("credential migration changed unrelated settings")
+	}
+	s, _, _ = snapshot()
 	if err := db.Migrate(ctx, MigrationFS()); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +88,13 @@ func TestMailMapUpgradePreservesRecordedFacts(t *testing.T) {
 	if s != s2 || l != l2 || d != d2 {
 		t.Fatal("restart rewrote recorded integration facts")
 	}
-	t.Setenv("FREEFSM_CREDENTIAL_KEYS", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+	var stored string
+	if err := db.Pool.QueryRow(ctx, `SELECT smtp_password FROM company_settings WHERE id=$1`, review.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if plain, err := credentials.OpenActive(stored); err != nil || plain != knownLegacy {
+		t.Fatal("reviewed v0.7 literal did not survive upgrade and restart byte-for-byte")
+	}
 	encrypted, err := credentials.Seal("canary")
 	if err != nil {
 		t.Fatal(err)

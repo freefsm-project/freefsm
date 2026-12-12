@@ -73,6 +73,7 @@ const { chromium } = require('playwright-core');
     assert.equal(Number(uploadHeaders['content-length']), archiveBytes);
     measurements.uploadSeconds = (Date.now() - uploadStart) / 1000;
     await destination.locator('#backup-review').waitFor({ state: 'visible' });
+    assert.match(await destination.locator('#backup-review').innerText(), /Preserve the source credential keys separately and supply them on the destination/);
     measurements.uploadAndValidationSeconds = (Date.now() - uploadStart) / 1000;
     const metadata = await destination.locator('#backup-metadata').textContent();
     assert.match(metadata, /Source: Instance 0/);

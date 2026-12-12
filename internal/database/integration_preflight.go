@@ -11,8 +11,7 @@ import (
 )
 
 // IntegrationPreflight inventories older formats without modifying them or
-// contacting providers. Missing keys for recognized encryption block startup;
-// legacy/ambiguous formats remain intact for explicit product review.
+// contacting providers. Unusable credentials block startup before migrations.
 func (db *DB) IntegrationPreflight(ctx context.Context) ([]string, error) {
 	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -24,6 +23,9 @@ func (db *DB) IntegrationPreflight(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	var warnings []string
+	if _, err := hasCredentialColumn(ctx, tx); err != nil {
+		return nil, err
+	}
 	if settings {
 		rows, err := tx.Query(ctx, `SELECT id,coalesce(to_jsonb(s)->>'smtp_password',''),coalesce(to_jsonb(s)->>'map_tile_url',''),coalesce(to_jsonb(s)->>'geocoder_url','') FROM company_settings s ORDER BY id`)
 		if err != nil {
@@ -37,13 +39,9 @@ func (db *DB) IntegrationPreflight(ctx context.Context) ([]string, error) {
 				return nil, err
 			}
 			if password != "" {
-				if strings.HasPrefix(password, "aesgcm:") {
-					if _, err := credentials.Open(password); err != nil {
-						rows.Close()
-						return nil, err
-					}
-				} else {
-					warnings = append(warnings, fmt.Sprintf("mail settings %d: legacy credential format requires explicit review", id))
+				if _, err := credentials.Open(password); err != nil {
+					rows.Close()
+					return nil, fmt.Errorf("mail settings %d: %w", id, err)
 				}
 			}
 			for _, raw := range []string{tile, geocoder} {

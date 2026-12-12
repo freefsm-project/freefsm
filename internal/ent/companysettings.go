@@ -62,7 +62,7 @@ type CompanySettings struct {
 	// SMTPUser holds the value of the "smtp_user" field.
 	SMTPUser string `json:"smtp_user,omitempty"`
 	// SMTPPassword holds the value of the "smtp_password" field.
-	SMTPPassword string `json:"smtp_password,omitempty"`
+	SMTPPassword string `json:"-"`
 	// SMTPFrom holds the value of the "smtp_from" field.
 	SMTPFrom string `json:"smtp_from,omitempty"`
 	// EmailAutoCc holds the value of the "email_auto_cc" field.
@@ -533,8 +533,7 @@ func (_m *CompanySettings) String() string {
 	builder.WriteString("smtp_user=")
 	builder.WriteString(_m.SMTPUser)
 	builder.WriteString(", ")
-	builder.WriteString("smtp_password=")
-	builder.WriteString(_m.SMTPPassword)
+	builder.WriteString("smtp_password=<sensitive>")
 	builder.WriteString(", ")
 	builder.WriteString("smtp_from=")
 	builder.WriteString(_m.SMTPFrom)
