@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -13,6 +15,7 @@ import (
 )
 
 type instanceRoutes struct {
+	lifetime   context.Context
 	control    *instancecontrol.Control
 	refresh    func() error
 	backup     http.Handler
@@ -49,6 +52,12 @@ func newApplicationHandler(apiHandler, webHandler http.Handler, instances ...ins
 	}
 	logged := queryRedactedRequestLogger(admitted)
 	r.Mount("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(instances) > 0 && instances[0].lifetime != nil {
+			if instances[0].lifetime.Err() != nil {
+				writeAdmissionFailure(w, r, "Service stopping", instances[0].apiOrigins)
+				return
+			}
+		}
 		if len(instances) > 0 && (r.URL.Path == "/settings/backup" || strings.HasPrefix(r.URL.Path, "/settings/backup/")) {
 			// No URL/body/header logging on the capability-bearing control surface.
 			instances[0].backup.ServeHTTP(w, r)
@@ -93,4 +102,32 @@ func newHTTPServer(addr string, handler http.Handler) *http.Server {
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+}
+
+// Shutdown must unblock socket I/O even when the backup route has extended a
+// deadline or net/http is draining the body after ServeHTTP returns. Closing
+// the socket cannot be undone by a concurrent SetReadDeadline. Server.Shutdown
+// still tracks and joins the handler and connection teardown.
+type serviceListener struct {
+	net.Listener
+	lifetime context.Context
+}
+
+func (l serviceListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	stop := context.AfterFunc(l.lifetime, func() { _ = conn.Close() })
+	return &serviceConn{Conn: conn, stop: stop}, nil
+}
+
+type serviceConn struct {
+	net.Conn
+	stop func() bool
+}
+
+func (c *serviceConn) Close() error {
+	c.stop()
+	return c.Conn.Close()
 }

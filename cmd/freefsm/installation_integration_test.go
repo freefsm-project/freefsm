@@ -300,13 +300,15 @@ func TestInstallationStoredCredentialKeyPreflight(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer listener.Close()
-			output, err := runInstallationCLI(binary, append(env, "FREEFSM_CREDENTIAL_KEYS="+key, "FREEFSM_ADDR="+listener.Addr().String()), "")
-			if err == nil || !bytes.Contains(output, []byte("original operator key")) || bytes.Contains(output, []byte("address already in use")) {
-				t.Fatalf("expected pre-listener credential rejection: %v: %s", err, output)
-			}
-			for _, secret := range []string{password, encrypted, originalKey, wrongKey} {
-				if bytes.Contains(output, []byte(secret)) {
-					t.Fatal("credential preflight disclosed secret material")
+			for _, args := range [][]string{nil, {"-migrate"}} {
+				output, err := runInstallationCLI(binary, append(env, "FREEFSM_CREDENTIAL_KEYS="+key, "FREEFSM_ADDR="+listener.Addr().String()), "", args...)
+				if err == nil || !bytes.Contains(output, []byte("original operator key")) || bytes.Contains(output, []byte("address already in use")) {
+					t.Fatalf("args=%v: expected pre-listener credential rejection: %v: %s", args, err, output)
+				}
+				for _, secret := range []string{password, encrypted, originalKey, wrongKey} {
+					if bytes.Contains(output, []byte(secret)) {
+						t.Fatal("credential preflight disclosed secret material")
+					}
 				}
 			}
 			var stored string

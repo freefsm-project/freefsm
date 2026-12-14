@@ -248,8 +248,23 @@ func TestExactSourceInstalledHistories(t *testing.T) {
 				return value
 			}
 			beforeLedger := installedLedger()
+			// Even these real historical ledger shapes do not authorize replay
+			// if the supposedly absent operational migration left its function.
+			if _, err := db.Pool.Exec(ctx, `CREATE FUNCTION operational_field_activity() RETURNS trigger
+				LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$`); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.CheckMigrationSource(ctx); err == nil || !strings.Contains(err.Error(), "operational_field_activity()") {
+				t.Fatalf("accepted inconsistent physical baseline for interior 074 gap: %v", err)
+			}
+			if _, err := db.Pool.Exec(ctx, `DROP FUNCTION operational_field_activity()`); err != nil {
+				t.Fatal(err)
+			}
 			var firstLedger string
 			for pass := 0; pass < 2; pass++ {
+				if err := db.CheckMigrationSource(ctx); err != nil {
+					t.Fatalf("candidate preflight rejected exact historical ledger: %v", err)
+				}
 				if err := db.Migrate(ctx, MigrationFS()); err != nil {
 					t.Fatal(err)
 				}

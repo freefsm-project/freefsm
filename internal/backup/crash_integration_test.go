@@ -44,6 +44,9 @@ func TestBackupCrashChild(t *testing.T) {
 	if e = json.Unmarshal(b, &spec); e != nil {
 		t.Fatal(e)
 	}
+	if spec.Checkpoint == "forked-pg-restore" {
+		t.Setenv("FREEFSM_TEST_RESTORE_READY", spec.Ready)
+	}
 	c, e := instancecontrol.New(spec.StateDir)
 	if e != nil {
 		t.Fatal(e)
@@ -258,7 +261,7 @@ func stageCrashArchive(t *testing.T, m *Manager, p string) Operation {
 	return op
 }
 
-func runCrashChild(t *testing.T, m *Manager, archive, mode, checkpoint string) {
+func runCrashChild(t *testing.T, m *Manager, archive, mode, checkpoint string, beforeKill ...func()) {
 	t.Helper()
 	dir := t.TempDir()
 	spec := crashChildSpec{DSN: m.cfg.DSN, UploadDir: m.cfg.UploadDir, StateDir: m.cfg.StateDir, Archive: archive, Mode: mode, Checkpoint: checkpoint, Ready: filepath.Join(dir, "ready.json"), Activity: m.cfg.ActivitySink != nil}
@@ -297,6 +300,9 @@ func runCrashChild(t *testing.T, m *Manager, archive, mode, checkpoint string) {
 				var reached string
 				if e = json.Unmarshal(b, &reached); e != nil || reached != checkpoint {
 					t.Fatalf("invalid child barrier: %q %v", b, e)
+				}
+				for _, verify := range beforeKill {
+					verify()
 				}
 				if e = cmd.Process.Kill(); e != nil {
 					t.Fatal(e)
@@ -338,7 +344,7 @@ func recoveryEvidence(t *testing.T, m *Manager) []byte {
 	if e = json.Unmarshal(b, &j); e != nil || j.Phase != "replacing" {
 		t.Fatalf("journal: %s %v", b, e)
 	}
-	if e = mVerifyRecovery(filepath.Join(m.root, j.Recovery)); e != nil {
+	if e = mVerifyRecovery(t.Context(), filepath.Join(m.root, j.Recovery)); e != nil {
 		t.Fatal(e)
 	}
 	if _, release, e := m.cfg.Control.Enter(context.Background()); !errors.Is(e, instancecontrol.ErrMaintenance) {
@@ -487,10 +493,10 @@ func TestProcessCrashAfterCommitAndDuringCleanup(t *testing.T) {
 			}
 			recoveryDir := filepath.Join(dst.root, decision.Recovery)
 			if point == "committed-durable" {
-				if err = mVerifyRecovery(recoveryDir); err != nil {
+				if err = mVerifyRecovery(t.Context(), recoveryDir); err != nil {
 					t.Fatalf("recovery copy removed before committed barrier: %v", err)
 				}
-			} else if err = mVerifyRecovery(recoveryDir); err == nil {
+			} else if err = mVerifyRecovery(t.Context(), recoveryDir); err == nil {
 				t.Fatal("cleanup barrier did not interrupt recovery-copy removal")
 			}
 			assertCommittedCrashState(t, dst)
@@ -646,12 +652,12 @@ func TestAsyncFailuresAreActionableAndSanitized(t *testing.T) {
 		if e := os.WriteFile(filepath.Join(dir, "database.dump"), []byte("not-a-native-postgresql-dump"), 0600); e != nil {
 			t.Fatal(e)
 		}
-		items, e := inventory(dir)
+		items, e := inventory(t.Context(), dir)
 		if e != nil {
 			t.Fatal(e)
 		}
 		man := manifest{Format: 1, Source: "source", Version: m.cfg.Version, Commit: m.cfg.Commit, Captured: time.Now().UTC(), Payloads: items}
-		if e = seal(dir, crashArchivePassword, man); e != nil {
+		if e = seal(t.Context(), dir, crashArchivePassword, man); e != nil {
 			t.Fatal(e)
 		}
 		r, e := os.Open(filepath.Join(dir, "archive.age"))

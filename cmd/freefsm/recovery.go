@@ -18,7 +18,7 @@ import (
 
 // Called after interrupted-restore recovery, while holding OperationLock, before
 // migrations, HTTP admission, or workers. Passwords never appear in argv or logs.
-func recoverAdminPassword(cfg *config.Config, control *instancecontrol.Control, email string) (result error) {
+func recoverAdminPassword(parent context.Context, cfg *config.Config, control *instancecontrol.Control, email string) (result error) {
 	info, err := os.Stdin.Stat()
 	if err != nil {
 		return errors.New("cannot read password input")
@@ -34,7 +34,7 @@ func recoverAdminPassword(cfg *config.Config, control *instancecontrol.Control, 
 	if len(lines) != 2 || lines[0] == "" || lines[0] != lines[1] {
 		return errors.New("supply two matching nonempty password lines on stdin")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	db, err := database.Connect(ctx, cfg.DSN())
 	if err != nil {

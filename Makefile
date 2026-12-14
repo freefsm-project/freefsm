@@ -61,9 +61,9 @@ install: compile
 	@install -m 755 $(BUILD_DIR)/$(BINARY) /usr/local/bin/$(BINARY)
 
 install-freebsd: compile
+	@sh deploy/freebsd/install.sh "$(if $(DESTDIR),$(DESTDIR),/)" "$(SERVICE_USER)" "$(SERVICE_GROUP)"
 	@install -d "$(DESTDIR)/usr/local/bin"
 	@install -m 755 $(BUILD_DIR)/$(BINARY) "$(DESTDIR)/usr/local/bin/$(BINARY)"
-	@sh deploy/freebsd/install.sh "$(if $(DESTDIR),$(DESTDIR),/)" "$(SERVICE_USER)" "$(SERVICE_GROUP)"
 
 install-linux: compile
 	@sh deploy/linux/install.sh "$(if $(DESTDIR),$(DESTDIR),/)" "$(SERVICE_USER)" "$(SERVICE_GROUP)" --check
@@ -77,9 +77,9 @@ check-artifact:
 	 { echo "ARTIFACT must select a readable, nonempty regular file" >&2; exit 1; }
 
 install-freebsd-prebuilt: check-artifact
+	@sh deploy/freebsd/install.sh "$(if $(DESTDIR),$(DESTDIR),/)" "$(SERVICE_USER)" "$(SERVICE_GROUP)"
 	@install -d "$(DESTDIR)/usr/local/bin"
 	@install -m 755 "$(ARTIFACT)" "$(DESTDIR)/usr/local/bin/$(BINARY)"
-	@sh deploy/freebsd/install.sh "$(if $(DESTDIR),$(DESTDIR),/)" "$(SERVICE_USER)" "$(SERVICE_GROUP)"
 
 install-linux-prebuilt: check-artifact
 	@sh deploy/linux/install.sh "$(if $(DESTDIR),$(DESTDIR),/)" "$(SERVICE_USER)" "$(SERVICE_GROUP)" --check

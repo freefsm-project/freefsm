@@ -8,6 +8,9 @@ User=freefsm
 Group=freefsm
 WorkingDirectory=/
 ExecStart=/usr/local/bin/freefsm -config /etc/freefsm.conf
+# Let the application drain its helpers; force-stop the whole group if needed.
+KillMode=mixed
+TimeoutStopSec=35s
 Restart=on-failure
 RestartSec=5
 LimitNOFILE=65536

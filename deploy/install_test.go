@@ -101,6 +101,70 @@ func TestFreeBSDInstallRejectsConfigSymlink(t *testing.T) {
 	}
 }
 
+func TestFreeBSDStopReportsSupervisorOutcome(t *testing.T) {
+	rc, err := os.ReadFile("freebsd/freefsm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exercise the shipped stop command without an rc daemon or real signals.
+	script := strings.Replace(string(rc), ". /etc/rc.subr", `
+load_rc_config() { :; }
+run_rc_command() { pidfile=$TEST_PIDFILE; "$stop_cmd"; }
+pgrep() {
+    [ "$*" = "-L -F $pidfile -U root -fx $supervisor_title" ] || exit 2
+    [ "$scenario" != stale ] || return 1
+    cat "$pidfile"
+}
+pkill() {
+    echo "pkill" >> "$trace"
+    [ "$*" = "-TERM -L -F $pidfile -U root -s 1234 -fx $supervisor_title" ] &&
+        [ "$scenario" != denied ]
+}
+kill() {
+    echo "kill $*" >> "$trace"
+    case "$*" in
+        "-0 1234") [ "$scenario" = running ];;
+        *) return 2;;
+    esac
+}
+pwait() {
+    echo "pwait $*" >> "$trace"
+    [ "$*" = "-t 35 1234" ] && [ "$scenario" != timeout ]
+}
+`, 1)
+	for _, tc := range []struct {
+		scenario string
+		wantOK   bool
+		trace    string
+	}{
+		{"stale", false, ""},
+		{"denied", false, "pkill\n"},
+		{"timeout", false, "pkill\npwait -t 35 1234\n"},
+		{"running", false, "pkill\npwait -t 35 1234\nkill -0 1234\n"},
+		{"stopped", true, "pkill\npwait -t 35 1234\nkill -0 1234\n"},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			root := t.TempDir()
+			pidfile, trace := filepath.Join(root, "service.pid"), filepath.Join(root, "trace")
+			migrationWrite(t, pidfile, "1234\n")
+			migrationWrite(t, trace, "")
+			cmd := exec.Command("sh", "-c", script, "rc", "stop")
+			cmd.Env = append(os.Environ(), "TEST_PIDFILE="+pidfile, "trace="+trace, "scenario="+tc.scenario)
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != tc.wantOK {
+				t.Fatalf("stop: %v: %s", err, out)
+			}
+			got, err := os.ReadFile(trace)
+			if err != nil || string(got) != tc.trace {
+				t.Fatalf("command trace %q: %v", got, err)
+			}
+			if _, err := os.Stat(pidfile); err != nil {
+				t.Fatalf("stop removed daemon-owned pidfile: %v", err)
+			}
+		})
+	}
+}
+
 func TestFreeBSDInstallPreservesAndRepairsExistingLog(t *testing.T) {
 	root := t.TempDir()
 	log := filepath.Join(root, "var/log/freefsm/freefsm.log")
@@ -246,6 +310,55 @@ func TestPrebuiltInstall(t *testing.T) {
 				t.Fatalf("compiler or service manager invoked: %v", err)
 			}
 		})
+	}
+}
+
+func TestFreeBSDMakeInstallRefusesBeforeReplacement(t *testing.T) {
+	for _, target := range []string{"install-freebsd", "install-freebsd-prebuilt"} {
+		for _, tc := range []struct{ path, diagnostic string }{
+			{"etc/rc.d/freefsm", "Legacy /etc/rc.d/freefsm exists"},
+			{"usr/local/etc/freefsm.conf", "Live FreeFSM configuration must be a regular file"},
+			{"var/log/freefsm/freefsm.log", "FreeFSM log must be a regular file"},
+		} {
+			t.Run(target+"/"+filepath.Base(tc.path), func(t *testing.T) {
+				root, build := t.TempDir(), t.TempDir()
+				candidate := filepath.Join(build, "freefsm")
+				migrationWrite(t, candidate, "candidate")
+				originals := map[string]string{
+					"usr/local/bin/freefsm":             "previous executable",
+					"usr/local/etc/rc.d/freefsm":        "previous rc script",
+					"usr/local/etc/freefsm.conf.sample": "previous config sample",
+					"var/db/freefsm/state/retained":     "previous state",
+				}
+				for path, value := range originals {
+					migrationWrite(t, filepath.Join(root, path), value)
+				}
+				path := filepath.Join(root, tc.path)
+				if tc.path == "etc/rc.d/freefsm" {
+					migrationWrite(t, path, "legacy rc script")
+				} else {
+					if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(candidate, path); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// Supply a completed build to exercise the normal install recipe.
+				cmd := exec.Command(gnuMake(t), "-C", "..", "-o", "compile", target, "DESTDIR="+root,
+					"BUILD_DIR="+build, "ARTIFACT="+candidate, "SERVICE_USER="+strconv.Itoa(os.Getuid()),
+					"SERVICE_GROUP="+strconv.Itoa(os.Getgid()))
+				if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), tc.diagnostic) {
+					t.Fatalf("expected %q refusal: %v: %s", tc.diagnostic, err, out)
+				}
+				for path, want := range originals {
+					got, err := os.ReadFile(filepath.Join(root, path))
+					if err != nil || string(got) != want {
+						t.Errorf("refusal changed %s: %v", path, err)
+					}
+				}
+			})
+		}
 	}
 }
 

@@ -70,6 +70,8 @@ type job struct {
 }
 type Manager struct {
 	cfg        Config
+	lifetime   context.Context
+	cancel     context.CancelFunc
 	root       string
 	mu         sync.Mutex
 	jobs       map[string]*job
@@ -125,7 +127,11 @@ func New(cfg Config) (*Manager, error) {
 	if e = os.Chmod(root, 0700); e != nil {
 		return nil, e
 	}
-	return &Manager{cfg: cfg, root: root, jobs: map[string]*job{}}, syncDir(cfg.StateDir)
+	if e = syncDir(cfg.StateDir); e != nil {
+		return nil, e
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Manager{cfg: cfg, root: root, jobs: map[string]*job{}, lifetime: ctx, cancel: cancel}, nil
 }
 
 // Missing kinds are legacy release identities, never inferred development.
@@ -199,6 +205,9 @@ func (m *Manager) Recover(ctx context.Context) (retErr error) {
 		return e
 	}
 	defer release()
+	if err := m.waitForToolRelease(ctx); err != nil {
+		return err
+	}
 	b, e := os.ReadFile(m.journalPath())
 	if e == nil {
 		var j journal
@@ -240,16 +249,22 @@ func (m *Manager) resolve(ctx context.Context, j journal) error {
 	dir := filepath.Join(m.root, j.Recovery)
 	switch j.Phase {
 	case "replacing":
-		if e := m.check("rollback-start"); e != nil {
+		if e := m.waitForToolRelease(ctx); e != nil {
 			return e
 		}
-		if e := mVerifyRecovery(dir); e != nil {
+		if e := mVerifyRecovery(ctx, dir); e != nil {
+			return e
+		}
+		if e := m.waitForRestoreBackend(ctx); e != nil {
+			return e
+		}
+		if e := m.check("rollback-start"); e != nil {
 			return e
 		}
 		if e := m.apply(ctx, dir, dir, ""); e != nil {
 			return e
 		}
-		if e := m.replaceFiles(filepath.Join(dir, "uploads")); e != nil {
+		if e := m.replaceFiles(ctx, filepath.Join(dir, "uploads")); e != nil {
 			return e
 		}
 		if j.EmailDisabled {
@@ -332,7 +347,7 @@ func (m *Manager) cleanupRecovery(dir string) error {
 	}
 	return syncDir(m.root)
 }
-func mVerifyRecovery(dir string) error {
+func mVerifyRecovery(ctx context.Context, dir string) error {
 	b, e := os.ReadFile(filepath.Join(dir, "recovery.json"))
 	if e != nil {
 		return e
@@ -341,7 +356,7 @@ func mVerifyRecovery(dir string) error {
 	if e = json.Unmarshal(b, &want); e != nil {
 		return e
 	}
-	got, e := inventory(dir)
+	got, e := inventory(ctx, dir)
 	if e != nil {
 		return e
 	}
@@ -374,7 +389,7 @@ func mVerifyRecovery(dir string) error {
 	}
 	return nil
 }
-func (m *Manager) replaceFiles(src string) error {
+func (m *Manager) replaceFiles(ctx context.Context, src string) error {
 	// Source is never moved: repeated rollback always has a complete durable copy.
 	if e := privateDir(m.cfg.UploadDir); e != nil {
 		return e
@@ -384,6 +399,9 @@ func (m *Manager) replaceFiles(src string) error {
 		return e
 	}
 	for _, v := range entries {
+		if e = ctx.Err(); e != nil {
+			return e
+		}
 		if e = os.RemoveAll(filepath.Join(m.cfg.UploadDir, v.Name())); e != nil {
 			return e
 		}
@@ -394,7 +412,7 @@ func (m *Manager) replaceFiles(src string) error {
 			return e
 		}
 	}
-	if e = copyTree(m.cfg.UploadDir, src); e != nil {
+	if e = copyTree(ctx, m.cfg.UploadDir, src); e != nil {
 		return e
 	}
 	return syncDir(m.cfg.UploadDir)
@@ -467,7 +485,7 @@ func (m *Manager) run(j *job, unlock func(), fn func(context.Context) error) {
 	go func() {
 		defer m.wg.Done()
 		defer unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Hour)
+		ctx, cancel := context.WithTimeout(m.lifetime, 6*time.Hour)
 		defer cancel()
 		e := fn(ctx)
 		m.mu.Lock()
@@ -580,7 +598,7 @@ func (m *Manager) startBackupFor(actor ActivityActor, source, password, action s
 			return e
 		}
 		m.phase(j, "encrypting")
-		if e = seal(j.dir, password, man); e != nil {
+		if e = seal(ctx, j.dir, password, man); e != nil {
 			return e
 		}
 		password = ""
@@ -628,10 +646,10 @@ func (m *Manager) capture(ctx context.Context, dir, source string) (manifest, er
 		return man, e
 	}
 	man.ProviderCredentials = review.credentials
-	if e = copyTree(filepath.Join(dir, "uploads"), m.cfg.UploadDir); e != nil {
+	if e = copyTree(ctx, filepath.Join(dir, "uploads"), m.cfg.UploadDir); e != nil {
 		return man, e
 	}
-	items, e := inventory(dir)
+	items, e := inventory(ctx, dir)
 	if e != nil {
 		return man, e
 	}
@@ -674,7 +692,7 @@ func (m *Manager) stageUploadFor(ctx context.Context, actor ActivityActor, r io.
 	}
 	f, e := os.OpenFile(filepath.Join(j.dir, "archive.age"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if e == nil {
-		_, e = io.Copy(&capacityWriter{dir: m.root, w: f}, &contextReader{ctx: ctx, r: io.LimitReader(r, maxBytes+maxManifest+1)})
+		_, e = m.copyUpload(ctx, &capacityWriter{dir: m.root, w: f}, r)
 		if e == nil {
 			var s os.FileInfo
 			s, e = f.Stat()
@@ -693,15 +711,7 @@ func (m *Manager) stageUploadFor(ctx context.Context, actor ActivityActor, r io.
 			e = classified(FailureRecoveryRequired, errors.Join(auditErr, e))
 			m.reportFailure(e, "uploading")
 		}
-		unlock()
-		m.mu.Lock()
-		delete(m.jobs, j.ID)
-		m.mu.Unlock()
-		m.wg.Done()
-		_ = os.RemoveAll(j.dir)
-		if j.lease != nil {
-			_ = j.lease.Close()
-		}
+		m.cancelJob(j, unlock)
 		return Operation{}, e
 	}
 	m.run(j, unlock, func(ctx context.Context) error {
@@ -710,7 +720,7 @@ func (m *Manager) stageUploadFor(ctx context.Context, actor ActivityActor, r io.
 			return e
 		}
 		m.phase(j, "validating")
-		man, e := unseal(j.dir, password)
+		man, e := unseal(ctx, j.dir, password)
 		password = ""
 		if e != nil {
 			return e
@@ -743,7 +753,7 @@ func (m *Manager) stageUploadFor(ctx context.Context, actor ActivityActor, r io.
 		if e = m.validateStructure(ctx, j.dir); e != nil {
 			return e
 		}
-		digest, e := digestFile(filepath.Join(j.dir, "archive.age"))
+		digest, e := digestFile(ctx, filepath.Join(j.dir, "archive.age"))
 		if e != nil {
 			return e
 		}
@@ -765,6 +775,28 @@ func (m *Manager) stageUploadFor(ctx context.Context, actor ActivityActor, r io.
 type contextReader struct {
 	ctx context.Context
 	r   io.Reader
+}
+
+// During upload only, either request cancellation or process shutdown stops
+// intake. Closing the HTTP body interrupts a Read already waiting for bytes.
+func (m *Manager) copyUpload(request context.Context, dst io.Writer, src io.Reader) (int64, error) {
+	ctx, cancel := context.WithCancel(request)
+	stop := context.AfterFunc(m.lifetime, cancel)
+	defer stop()
+	defer cancel()
+	if body, ok := src.(io.ReadCloser); ok {
+		done := make(chan struct{})
+		stopClose := context.AfterFunc(ctx, func() {
+			_ = body.Close()
+			close(done)
+		})
+		defer func() {
+			if !stopClose() {
+				<-done
+			}
+		}()
+	}
+	return io.Copy(dst, &contextReader{ctx: ctx, r: io.LimitReader(src, maxBytes+maxManifest+1)})
 }
 
 func (r *contextReader) Read(p []byte) (int, error) {
@@ -851,7 +883,7 @@ func (m *Manager) restore(ctx context.Context, j *job) error {
 		if e := m.preflight(ctx); e != nil {
 			return e
 		}
-		digest, e := digestFile(filepath.Join(j.dir, "archive.age"))
+		digest, e := digestFile(ctx, filepath.Join(j.dir, "archive.age"))
 		if e != nil || digest != j.ArchiveDigest {
 			return engineFailure(FailureArchiveIntegrity, "staged archive changed")
 		}
@@ -866,7 +898,7 @@ func (m *Manager) restore(ctx context.Context, j *job) error {
 		if man.Schema != j.manifest.Schema {
 			return engineFailure(FailureSchemaMismatch, "uploaded schema differs from trusted destination schema")
 		}
-		items, e := inventory(dir)
+		items, e := inventory(ctx, dir)
 		if e != nil {
 			return e
 		}
@@ -876,7 +908,7 @@ func (m *Manager) restore(ctx context.Context, j *job) error {
 		if e = syncDir(m.root); e != nil {
 			return e
 		}
-		if e = mVerifyRecovery(dir); e != nil {
+		if e = mVerifyRecovery(ctx, dir); e != nil {
 			return e
 		}
 		var size int64
@@ -901,10 +933,10 @@ func (m *Manager) restore(ctx context.Context, j *job) error {
 			return e
 		}
 		m.phase(j, "replacing-files")
-		if e = m.replaceFiles(filepath.Join(j.dir, "uploads")); e != nil {
+		if e = m.replaceFiles(ctx, filepath.Join(j.dir, "uploads")); e != nil {
 			return e
 		}
-		if e = j.verifyFilesAt(m.cfg.UploadDir); e != nil {
+		if e = j.verifyFilesAt(ctx, m.cfg.UploadDir); e != nil {
 			return e
 		}
 		m.phase(j, "protecting-instance")
@@ -941,8 +973,13 @@ func (m *Manager) restore(ctx context.Context, j *job) error {
 	}
 	// Use a fresh context even when the job timed out. The on-disk journal, not
 	// an in-memory phase, is authoritative after an ambiguous fsync failure.
-	recoveryCtx, cancel := context.WithTimeout(context.Background(), 6*time.Hour)
+	recoveryCtx, cancel := context.WithTimeout(m.lifetime, 6*time.Hour)
 	defer cancel()
+	if err := recoveryCtx.Err(); err != nil {
+		// Startup resolves the durable journal before admitting any work. Do
+		// not start another destructive pass after the operator asked to stop.
+		return classified(FailureRecoveryRequired, errors.Join(workErr, err))
+	}
 	b, e := os.ReadFile(m.journalPath())
 	if e != nil {
 		return classified(FailureRecoveryRequired, errors.Join(workErr, e))
@@ -989,7 +1026,7 @@ func (m *Manager) OpenDownload(actor int64, id string) (io.ReadCloser, string, i
 	defer m.mu.Unlock()
 	m.expireLocked()
 	j := m.jobs[id]
-	if j == nil || j.actor != actor || j.Kind != "backup" || j.Phase != "complete" || time.Now().After(j.ExpiresAt) {
+	if m.closed || j == nil || j.actor != actor || j.Kind != "backup" || j.Phase != "complete" || time.Now().After(j.ExpiresAt) {
 		return nil, "", 0, ErrNotFound
 	}
 	f, e := os.Open(filepath.Join(j.dir, "archive.age"))
@@ -1004,10 +1041,18 @@ func (m *Manager) OpenDownload(actor int64, id string) (io.ReadCloser, string, i
 	j.readers++
 	return &download{File: f, release: func() { m.mu.Lock(); defer m.mu.Unlock(); j.readers--; m.expireLocked() }}, "freefsm-" + j.ID + ".age", s.Size(), nil
 }
-func (m *Manager) Shutdown() {
+
+// BeginShutdown stops admission and interrupts work independently of the
+// browser that initiated it. Shutdown joins all previously admitted jobs.
+func (m *Manager) BeginShutdown() {
+	m.cancel()
 	m.mu.Lock()
 	m.closed = true
 	m.mu.Unlock()
+}
+
+func (m *Manager) Shutdown() {
+	m.BeginShutdown()
 	m.wg.Wait()
 	m.mu.Lock()
 	defer m.mu.Unlock()

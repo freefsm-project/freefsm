@@ -16,6 +16,22 @@ not a declaration that every later major has been release-validated.
 See the [current evidence ledger](../docs/v1-ticket-107-evidence.md) for supporting
 observations and remaining gates.
 
+## Stopping the service
+
+The application has **30 seconds from the first SIGTERM or SIGINT to process
+exit**, including signals during startup recovery or migration. It stops
+admitting requests and worker claims, cancels outstanding work, and waits for
+handlers, workers and cleanup under that same bound. A clean stop exits 0.
+Bound exhaustion exits 124; a second termination signal forces immediate exit
+(130 for SIGINT, 143 for SIGTERM). A forced or exhausted exit writes its outcome
+to service stderr and the configured application log independently. SIGKILL
+cannot produce an application diagnostic. Give the application its full stop
+interval before external escalation.
+
+A lost response is not evidence of a failed commit. On restart, interrupted
+destructive restore is resolved before migration, workers or ordinary access;
+durable worker claims use their existing recovery rules.
+
 ## Intended release support matrix
 
 The finite intended release support declaration is **finalized (2026-12-07)**:

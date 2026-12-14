@@ -51,7 +51,7 @@ func TestRestorePreflightRequiresOriginalProviderKeys(t *testing.T) {
 		t.Fatal("capture inventory did not match the archived credential")
 	}
 	man.ProviderCredentials = nil
-	if err := seal(dir, archivePassword, man); err != nil {
+	if err := seal(t.Context(), dir, archivePassword, man); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("FREEFSM_CREDENTIAL_KEYS", activeKey)
@@ -283,11 +283,11 @@ func TestRestoreRechecksReviewedFileBytes(t *testing.T) {
 	if err := os.WriteFile(file, []byte("reviewed"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	dataDigest, err := digestFile(data)
+	dataDigest, err := digestFile(t.Context(), data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fileDigest, err := digestFile(file)
+	fileDigest, err := digestFile(t.Context(), file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,21 +386,21 @@ func TestOptionalCredentialInventoryYieldsToManifestBudget(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "database.dump"), []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	items, err := inventory(dir)
+	items, err := inventory(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The inventory alone fits the metadata budget. The rest of the
 	// authenticated manifest takes the combined contents over the boundary.
 	m := manifest{Format: 1, Source: "fixture", BuildKind: BuildDevelopment, Version: "dev", Commit: "none", Captured: time.Now().UTC(), Payloads: items, ProviderCredentials: []string{strings.Repeat("A", maxManifest-16)}}
-	if err := seal(dir, "archive password", m); err != nil {
+	if err := seal(t.Context(), dir, "archive password", m); err != nil {
 		t.Fatal(err)
 	}
 	dest := t.TempDir()
-	if err := copyFile(filepath.Join(dest, "archive.age"), filepath.Join(dir, "archive.age")); err != nil {
+	if err := copyFile(t.Context(), filepath.Join(dest, "archive.age"), filepath.Join(dir, "archive.age")); err != nil {
 		t.Fatal(err)
 	}
-	decoded, err := unseal(dest, "archive password")
+	decoded, err := unseal(t.Context(), dest, "archive password")
 	if err != nil {
 		t.Fatal(err)
 	}

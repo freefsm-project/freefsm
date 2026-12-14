@@ -1,0 +1,508 @@
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io/fs"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"syscall"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/freefsm-project/freefsm/internal/authorization"
+	"github.com/freefsm-project/freefsm/internal/database"
+	"github.com/jackc/pgx/v5"
+)
+
+// This is a populated migration-runner fixture, not a released installation.
+func installMigrationSource(t *testing.T, db *pgx.Conn, before string) {
+	t.Helper()
+	source := fstest.MapFS{}
+	migrations := database.MigrationFS()
+	names, err := fs.Glob(migrations, "*.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if name >= before {
+			continue
+		}
+		data, err := fs.ReadFile(migrations, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		source[name] = &fstest.MapFile{Data: data}
+	}
+	ctx := context.Background()
+	if err := database.RunMigrations(ctx, db.Config().ConnString(), source); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func pendingMigrationInstallation(t *testing.T) (string, []string, *pgx.Conn) {
+	t.Helper()
+	binary, env, db := installationFixture(t)
+	installMigrationSource(t, db, "125_")
+	if _, err := db.Exec(context.Background(), `INSERT INTO companies(id,name,slug) VALUES(10901,'Recorded Company','recorded-109');
+		INSERT INTO customers(id,company_id,display_name,deleted_at) VALUES(10902,10901,'Archived Customer','2019-01-02');
+		INSERT INTO authorization_roles(id,name) VALUES(10903,'Independent Role');
+		INSERT INTO authorization_grants(role_id,permission,scope) VALUES(10903,'customer.view','A');
+		INSERT INTO authorization_audit(actor_kind,target_type,target_id,channel,action,recorded_at)
+			VALUES('anonymous-request','device_pairing',10904,'pairing','user.pairing.start','2020-01-02');
+		CREATE SEQUENCE migration_test_worker;
+		CREATE FUNCTION observe_migration_test_worker() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN PERFORM nextval('migration_test_worker'); RETURN NULL; END $$;
+		CREATE TRIGGER migration_test_worker BEFORE UPDATE OF state ON export_jobs
+		FOR EACH STATEMENT EXECUTE FUNCTION observe_migration_test_worker()`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(context.Background(), `INSERT INTO users(id,company_id,name,email,password_hash,role,authorization_role_id)
+		VALUES(10905,10901,'Administrator','admin109@example.test',$1,'admin',1),
+		(10906,10901,'Reader','reader109@example.test',$1,'dispatcher',10903)`, recoveryOldHash); err != nil {
+		t.Fatal(err)
+	}
+	return binary, env, db
+}
+
+func migrationSnapshot(t *testing.T, db *pgx.Conn, query string) string {
+	t.Helper()
+	var snapshot string
+	if err := db.QueryRow(context.Background(), query).Scan(&snapshot); err != nil {
+		t.Fatal(err)
+	}
+	return snapshot
+}
+
+const migrationFacts = `SELECT jsonb_build_object(
+	'company',(SELECT to_jsonb(c) FROM companies c WHERE id=10901),
+	'customer',(SELECT to_jsonb(c) FROM customers c WHERE id=10902),
+	'users',(SELECT jsonb_agg(to_jsonb(u) ORDER BY id) FROM users u),
+	'roles',(SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM authorization_roles r),
+	'grants',(SELECT jsonb_agg(to_jsonb(g) ORDER BY role_id,permission,scope) FROM authorization_grants g),
+	'settings',(SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM company_settings s),
+	'audit',(SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM authorization_audit a))::text`
+
+const migrationLedger = `SELECT jsonb_agg(to_jsonb(m) ORDER BY name)::text FROM schema_migrations m`
+
+func TestMigrationModesRejectAmbiguousLegacyMapping(t *testing.T) {
+	binary, env, db := installationFixture(t)
+	installMigrationSource(t, db, "042_")
+	if _, err := db.Exec(context.Background(), `INSERT INTO customers(id,display_name) VALUES(10902,'Historical Customer');
+		INSERT INTO locations(object_type,object_id,title,is_primary) VALUES
+		('customer',10902,'Office',true),('customer',10902,'Other office',true)`); err != nil {
+		t.Fatal(err)
+	}
+	const locations = `SELECT jsonb_agg(to_jsonb(l) ORDER BY id)::text FROM locations l`
+	before, ledger := migrationSnapshot(t, db, locations), migrationSnapshot(t, db, migrationLedger)
+	for _, args := range [][]string{nil, {"-migrate"}} {
+		output, err := runInstallationCLI(binary, append(env, "FREEFSM_ADDR=invalid-address"), "", args...)
+		if err == nil || !bytes.Contains(output, []byte("duplicate Primary Locations")) {
+			t.Fatalf("args=%v: expected early mapping rejection: %v: %s", args, err, output)
+		}
+		if migrationSnapshot(t, db, locations) != before || migrationSnapshot(t, db, migrationLedger) != ledger {
+			t.Fatal("earlier pending migration ran or source designations were rewritten")
+		}
+	}
+}
+
+func TestMigrationPreflightProtectsLegacyInvoicePayments(t *testing.T) {
+	binary, env, db := installationFixture(t)
+	// The original release's SQL, including its genuine interior 032 gap.
+	// This reconstructs its database, not an original operator backup.
+	const source = "9b9a1e6267f581dcaf4d8e398956d88cc7e194c0:internal/database/migrations"
+	archive := exec.Command("git", "archive", "--format=zip", source)
+	archive.Dir = "../.."
+	raw, err := archive.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrations, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := database.RunMigrations(ctx, db.Config().ConnString(), migrations); err != nil {
+		t.Fatal(err)
+	}
+	if migrationSnapshot(t, db, `SELECT count(*)::text FROM schema_migrations`) != "33" {
+		t.Fatal("expected exact 33-entry v0.1.0 migration inventory")
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO items(name,tax_rate) VALUES('Legacy service','municipal rate');
+		INSERT INTO companies(id,name,slug) VALUES(10910,'Legacy company','legacy-company');
+		INSERT INTO customers(id,company_id,display_name) VALUES(10911,10910,'Legacy customer');
+		INSERT INTO invoices(title,customer_id,company_id,line_items,payments,status_id)
+		SELECT 'Source invoice',10911,10910,'[{"title":"Work","quantity":1,"unit_price":100}]',
+			'[{"id":"recorded-receipt","amount":25,"method":"cash","date":"2020-01-02"}]',s.id
+		FROM statuses s JOIN status_workflows w ON s.workflow_id=w.id WHERE w.object_type='invoice' AND s.name='Sent'`); err != nil {
+		t.Fatal(err)
+	}
+	// Supply a reviewed workflow mapping so it cannot mask a late Item
+	// rejection. Use the same input on the corrected, successful control.
+	sourceDB, err := database.Connect(ctx, db.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sourceDB.Close()
+	review, err := sourceDB.WorkflowPreflight(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Query(ctx, `SELECT s.id::text,w.object_type FROM statuses s JOIN status_workflows w ON w.id=s.workflow_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id, domain string
+		if err := rows.Scan(&id, &domain); err != nil {
+			t.Fatal(err)
+		}
+		review.Mappings[id] = map[string]string{"job": "job:pending", "project": "project:pending", "invoice": "invoice:invoiced", "estimate": "estimate:estimate"}[domain]
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	mapping, err := json.Marshal(review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewPath := filepath.Join(t.TempDir(), "workflow.json")
+	if err := os.WriteFile(reviewPath, mapping, 0600); err != nil {
+		t.Fatal(err)
+	}
+	env = append(env, "FREEFSM_WORKFLOW_MAPPING_FILE="+reviewPath)
+	const payments = `SELECT payments::text FROM invoices WHERE title='Source invoice'`
+	original, ledger := migrationSnapshot(t, db, payments), migrationSnapshot(t, db, migrationLedger)
+	for _, args := range [][]string{nil, {"-migrate"}} {
+		output, err := runInstallationCLI(binary, env, "", args...)
+		if err == nil || !bytes.Contains(output, []byte("Item cutover requires explicit resolution")) {
+			t.Fatalf("args=%v: expected Item review before 042: %v: %s", args, err, output)
+		}
+		if migrationSnapshot(t, db, migrationLedger) != ledger || migrationSnapshot(t, db, payments) != original {
+			t.Fatal("earlier migration changed legacy payments or ledger")
+		}
+	}
+	if _, err := db.Exec(ctx, `UPDATE items SET tax_rate=' 7.25 % ' WHERE name='Legacy service'`); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := runInstallationCLI(binary, env, "", "-migrate"); err != nil {
+		t.Fatalf("corrected Item did not permit the reviewed source upgrade: %v: %s", err, output)
+	}
+}
+
+func TestMigrationPreflightProtectsEarlierLeaseCheckpoint(t *testing.T) {
+	binary, env, db := installationFixture(t)
+	installMigrationSource(t, db, "120_")
+	adminURL := os.Getenv("FREEFSM_INSTALLATION_TEST_ADMIN_URL")
+	if adminURL == "" {
+		adminURL = os.Getenv("FREEFSM_TEST_DATABASE_URL")
+	}
+	adminConfig, err := pgx.ParseConfig(adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	adminConfig.Database = db.Config().Database
+	admin, err := pgx.ConnectConfig(ctx, adminConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(ctx)
+	if _, err := admin.Exec(ctx, `ALTER FUNCTION lease_finalized_draft_guard() OWNER TO CURRENT_USER`); err != nil {
+		t.Fatal(err)
+	}
+	ledger := migrationSnapshot(t, db, migrationLedger)
+	for _, args := range [][]string{nil, {"-migrate"}} {
+		output, err := runInstallationCLI(binary, env, "", args...)
+		if err == nil || !bytes.Contains(output, []byte("121_lease_notice_history requires ownership of application routine lease_finalized_draft_guard()")) {
+			t.Fatalf("args=%v: expected routine ownership rejection: %v: %s", args, err, output)
+		}
+		if migrationSnapshot(t, db, migrationLedger) != ledger ||
+			migrationSnapshot(t, db, `SELECT (to_regclass('lease_coverage_events') IS NULL)::text`) != "true" {
+			t.Fatal("120 committed before the 121 privilege failure")
+		}
+	}
+	if _, err := admin.Exec(ctx, `ALTER FUNCTION lease_finalized_draft_guard() OWNER TO `+pgx.Identifier{db.Config().User}.Sanitize()); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := runInstallationCLI(binary, env, "", "-migrate"); err != nil {
+		t.Fatalf("restored ownership did not permit upgrade: %v: %s", err, output)
+	}
+}
+
+func TestMigrationModesPreserveInstalledFacts(t *testing.T) {
+	binary, env, db := pendingMigrationInstallation(t)
+	archive := filepath.Join(t.TempDir(), "before.dump")
+	if output, err := exec.Command("pg_dump", "--format=custom", "--file", archive, "--dbname", db.Config().ConnString()).CombinedOutput(); err != nil {
+		t.Fatalf("capture disposable fixture: %v: %s", err, output)
+	}
+	before := migrationSnapshot(t, db, migrationFacts)
+	installedLedger := migrationSnapshot(t, db, migrationLedger)
+	var expectedNames string
+	for _, mode := range []string{"explicit", "startup"} {
+		t.Run(mode, func(t *testing.T) {
+			binary, env, db := binary, env, db
+			if mode == "startup" {
+				binary, env, db = installationFixture(t)
+				if output, err := exec.Command("pg_restore", "--exit-on-error", "--no-owner", "--no-privileges", "--dbname", db.Config().ConnString(), archive).CombinedOutput(); err != nil {
+					t.Fatalf("restore identical fixture: %v: %s", err, output)
+				}
+			}
+			if migrationSnapshot(t, db, migrationFacts) != before || migrationSnapshot(t, db, migrationLedger) != installedLedger {
+				t.Fatal("mode started from different recorded data")
+			}
+			source, err := database.Connect(context.Background(), db.Config().ConnString())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer source.Close()
+			access := authorization.New(source.Pool)
+			checkAccess := func() {
+				t.Helper()
+				reader, err := access.Principal(context.Background(), authorization.Actor{UserID: 10906})
+				if err != nil || reader.RoleID != 10903 || !reader.Allows("customer.view", authorization.All) || reader.Allows("customer.edit", authorization.All) {
+					t.Fatalf("recorded reader grants did not produce view-only access: %v", err)
+				}
+				admin, err := access.Principal(context.Background(), authorization.Actor{UserID: 10905})
+				if err != nil || !admin.Protected || !admin.Allows("customer.edit", authorization.All) {
+					t.Fatalf("protected Administrator lost access: %v", err)
+				}
+			}
+			checkAccess()
+			var ledger string
+			for pass := 0; pass < 2; pass++ {
+				if mode == "startup" {
+					// Cleanup stops this disposable process before the next pass.
+					t.Run("serve", func(t *testing.T) { startInstallationHTTP(t, binary, env) })
+				} else {
+					output, err := runInstallationCLI(binary, append(env, "FREEFSM_ADDR=invalid-address"), "", "-migrate")
+					if err != nil || !bytes.Contains(output, []byte("database migrations applied")) {
+						t.Fatalf("migration-only: %v: %s", err, output)
+					}
+					if migrationSnapshot(t, db, `SELECT is_called::text FROM migration_test_worker`) != "false" {
+						t.Fatal("migration-only admitted an export worker")
+					}
+				}
+				if migrationSnapshot(t, db, migrationFacts) != before {
+					t.Fatal("migration changed recorded identities, grants, history or settings")
+				}
+				checkAccess()
+				if migrationSnapshot(t, db, `SELECT (to_regclass('list_states') IS NOT NULL AND
+					(SELECT count(*) FROM schema_migrations WHERE name IN ('125_service_entry_batch_receipts','126_list_state'))=2)::text`) != "true" {
+					t.Fatal("migration did not finish both pending steps")
+				}
+				current := migrationSnapshot(t, db, migrationLedger)
+				if pass == 1 && current != ledger {
+					t.Fatal("rerun rewrote the migration ledger")
+				}
+				ledger = current
+			}
+			names := migrationSnapshot(t, db, `SELECT jsonb_agg(name ORDER BY name)::text FROM schema_migrations`)
+			if mode == "explicit" {
+				expectedNames = names
+			} else if names != expectedNames {
+				t.Fatal("explicit and startup modes applied different migration sets")
+			}
+		})
+	}
+}
+
+func TestMigrationPreflightAndPartialFailure(t *testing.T) {
+	binary, env, db := pendingMigrationInstallation(t)
+	ctx := context.Background()
+	execSQL := func(query string) {
+		t.Helper()
+		if _, err := db.Exec(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := migrationSnapshot(t, db, migrationFacts)
+	reject := func(message string) {
+		t.Helper()
+		for _, args := range [][]string{nil, {"-migrate"}} {
+			output, err := runInstallationCLI(binary, append(env, "FREEFSM_ADDR=invalid-address"), "", args...)
+			if err == nil || !bytes.Contains(output, []byte(message)) || bytes.Contains(output, []byte("listening")) {
+				t.Fatalf("args=%v: expected %q: %v: %s", args, message, err, output)
+			}
+			if migrationSnapshot(t, db, migrationFacts) != before ||
+				migrationSnapshot(t, db, `SELECT is_called::text FROM migration_test_worker`) != "false" {
+				t.Fatal("denied startup changed installed facts or admitted work")
+			}
+		}
+	}
+	execSQL(`INSERT INTO schema_migrations(name) VALUES('999_unknown')`)
+	ledger := migrationSnapshot(t, db, migrationLedger)
+	reject("unknown to this binary")
+	if migrationSnapshot(t, db, migrationLedger) != ledger {
+		t.Fatal("unknown ledger changed")
+	}
+	execSQL(`DELETE FROM schema_migrations WHERE name='999_unknown'`)
+	var originalTime time.Time
+	if err := db.QueryRow(ctx, `SELECT applied_at FROM schema_migrations WHERE name='004_items'`).Scan(&originalTime); err != nil {
+		t.Fatal(err)
+	}
+	execSQL(`DELETE FROM schema_migrations WHERE name='004_items'`)
+	ledger = migrationSnapshot(t, db, migrationLedger)
+	reject("unsupported interior migration gap")
+	if migrationSnapshot(t, db, migrationLedger) != ledger {
+		t.Fatal("unexplained interior gap was replayed")
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO schema_migrations(name,applied_at) VALUES('004_items',$1)`, originalTime); err != nil {
+		t.Fatal(err)
+	}
+	ledger = migrationSnapshot(t, db, migrationLedger)
+	execSQL(`ALTER TABLE schema_migrations DROP CONSTRAINT schema_migrations_pkey`)
+	reject("unique migration name")
+	if migrationSnapshot(t, db, migrationLedger) != ledger {
+		t.Fatal("unsupported schema did not block before migration")
+	}
+	execSQL(`ALTER TABLE schema_migrations ADD PRIMARY KEY(name)`)
+	execSQL(`REVOKE CREATE ON SCHEMA public FROM pg_database_owner, PUBLIC`)
+	reject("CREATE privilege")
+	if migrationSnapshot(t, db, migrationLedger) != ledger {
+		t.Fatal("insufficient privileges did not block before the first pending migration")
+	}
+	execSQL(`GRANT CREATE ON SCHEMA public TO pg_database_owner`)
+	// A real failed ledger write rolls back 126's table creation. The
+	// successful earlier 125 checkpoint remains and the source is recoverable.
+	execSQL(`ALTER TABLE schema_migrations ADD CHECK(name <> '126_list_state')`)
+	reject("record migration 126_list_state")
+	if migrationSnapshot(t, db, `SELECT (to_regclass('list_states') IS NULL AND
+		EXISTS(SELECT FROM schema_migrations WHERE name='125_service_entry_batch_receipts') AND
+		NOT EXISTS(SELECT FROM schema_migrations WHERE name='126_list_state'))::text`) != "true" {
+		t.Fatal("failed step was partially applied or earlier checkpoint was lost")
+	}
+	execSQL(`ALTER TABLE schema_migrations DROP CONSTRAINT schema_migrations_name_check`)
+	if output, err := runInstallationCLI(binary, env, "", "-migrate"); err != nil {
+		t.Fatalf("retry failed: %v: %s", err, output)
+	}
+	if migrationSnapshot(t, db, migrationFacts) != before ||
+		migrationSnapshot(t, db, `SELECT (to_regclass('list_states') IS NOT NULL)::text`) != "true" {
+		t.Fatal("retry failed to recover the installation")
+	}
+	// Preserve the missing relation under another name so the fault is
+	// reversible. A complete ledger, even with a lookalike view, is not proof
+	// that 126's durable table survived.
+	ledger = migrationSnapshot(t, db, migrationLedger)
+	execSQL(`ALTER TABLE list_states RENAME TO retained_list_states`)
+	reject("installed 126_list_state requires durable table list_states")
+	execSQL(`CREATE VIEW list_states AS SELECT * FROM retained_list_states`)
+	reject("installed 126_list_state requires durable table list_states")
+	if migrationSnapshot(t, db, migrationLedger) != ledger {
+		t.Fatal("preflight changed completed migration history")
+	}
+	execSQL(`DROP VIEW list_states; ALTER TABLE retained_list_states RENAME TO list_states`)
+	execSQL(`ALTER TABLE list_states RENAME revision TO retained_revision`)
+	reject("migration ledger for 126_list_state disagrees with list_states.revision")
+	execSQL(`ALTER TABLE list_states RENAME retained_revision TO revision`)
+	if output, err := runInstallationCLI(binary, env, "", "-migrate"); err != nil {
+		t.Fatalf("verified schema still rejected: %v: %s", err, output)
+	}
+	// RC1's complete physical schema with its last two ledger rows missing:
+	// 125 would replace a constraint and commit before 126 hit list_states.
+	execSQL(`INSERT INTO list_states(company_id,user_id,list_key,values_query) VALUES(10901,10906,'jobs','recorded');
+		DELETE FROM schema_migrations WHERE name IN ('125_service_entry_batch_receipts','126_list_state')`)
+	const tailFacts = `SELECT jsonb_build_object(
+		'checkpoint125_constraint',(SELECT oid FROM pg_constraint WHERE conrelid='service_entry_operation_receipts'::regclass
+			AND conname='service_entry_operation_receipts_code_check'),
+		'list_state',(SELECT to_jsonb(s) FROM list_states s WHERE user_id=10906 AND list_key='jobs'))::text`
+	ledger, tail := migrationSnapshot(t, db, migrationLedger), migrationSnapshot(t, db, tailFacts)
+	reject("unrecorded 126_list_state conflicts with existing list_states")
+	if migrationSnapshot(t, db, migrationLedger) != ledger || migrationSnapshot(t, db, tailFacts) != tail {
+		t.Fatal("missing tail checkpoints were replayed or installed list state changed")
+	}
+}
+
+func TestSignalDuringInstalledMigration(t *testing.T) {
+	for _, mode := range []string{"explicit", "startup"} {
+		t.Run(mode, func(t *testing.T) {
+			binary, env, db := pendingMigrationInstallation(t)
+			ctx := context.Background()
+			before := migrationSnapshot(t, db, migrationFacts)
+			// Checkpoint 125 commits normally. Block 126's ledger insertion
+			// after its DDL, while both are still in its open transaction.
+			if _, err := db.Exec(ctx, `CREATE FUNCTION hold_list_state_checkpoint() RETURNS trigger LANGUAGE plpgsql AS $$
+				BEGIN PERFORM pg_advisory_xact_lock(1090126); RETURN NEW; END $$;
+				CREATE TRIGGER hold_checkpoint BEFORE INSERT ON schema_migrations FOR EACH ROW
+				WHEN (NEW.name='126_list_state') EXECUTE FUNCTION hold_list_state_checkpoint()`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(ctx, `SELECT pg_advisory_lock(1090126)`); err != nil {
+				t.Fatal(err)
+			}
+			reservation, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr := reservation.Addr().String()
+			reservation.Close()
+			var args []string
+			if mode == "explicit" {
+				args = []string{"-migrate"}
+			}
+			childCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(childCtx, binary, args...)
+			cmd.Dir, cmd.Env = filepath.Dir(binary), append(env, "FREEFSM_ADDR="+addr)
+			var output bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &output, &output
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if cmd.ProcessState == nil {
+					cmd.Process.Kill()
+					cmd.Wait()
+				}
+			}()
+			const waiting = `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
+				AND wait_event_type='Lock' AND query LIKE 'INSERT INTO schema_migrations%'
+				AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))::text`
+			for deadline := time.Now().Add(15 * time.Second); migrationSnapshot(t, db, waiting) != "true"; {
+				if time.Now().After(deadline) {
+					t.Fatal("process did not reach uncommitted migration checkpoint")
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			if conn, err := net.DialTimeout("tcp", addr, time.Second); err == nil {
+				conn.Close()
+				t.Fatal("listener admitted connection during migration")
+			}
+			start := time.Now()
+			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			err = cmd.Wait()
+			want := 0
+			if mode == "explicit" {
+				want = 1
+			}
+			if cmd.ProcessState.ExitCode() != want || time.Since(start) >= shutdownBound ||
+				!bytes.Contains(output.Bytes(), []byte("phase=migration")) ||
+				bytes.Contains(output.Bytes(), []byte("database migrations applied")) || bytes.Contains(output.Bytes(), []byte("msg=listening")) {
+				t.Fatalf("interrupted %s: want exit=%d within bound: %v: %s", mode, want, err, output.Bytes())
+			}
+			if _, err := db.Exec(ctx, `SELECT pg_advisory_unlock(1090126)`); err != nil {
+				t.Fatal(err)
+			}
+			if migrationSnapshot(t, db, `SELECT (to_regclass('list_states') IS NULL AND NOT (SELECT is_called FROM migration_test_worker)
+				AND EXISTS(SELECT FROM schema_migrations WHERE name='125_service_entry_batch_receipts')
+				AND NOT EXISTS(SELECT FROM schema_migrations WHERE name='126_list_state'))::text`) != "true" ||
+				migrationSnapshot(t, db, migrationFacts) != before {
+				t.Fatal("interruption admitted a worker or left a partial migration")
+			}
+			startInstallationHTTP(t, binary, env)
+			if migrationSnapshot(t, db, `SELECT (to_regclass('list_states') IS NOT NULL
+				AND EXISTS(SELECT FROM schema_migrations WHERE name='126_list_state'))::text`) != "true" ||
+				migrationSnapshot(t, db, migrationFacts) != before {
+				t.Fatal("restart did not recover the interrupted installation")
+			}
+		})
+	}
+}

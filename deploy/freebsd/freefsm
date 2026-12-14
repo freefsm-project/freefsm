@@ -21,33 +21,82 @@ load_rc_config "$name"
 
 pidfile="/var/run/freefsm.pid"
 command="/usr/local/bin/freefsm"
-# -P records the supervisor, not its application child. rc.subr must check
-# that identity for status (and for the guarded stop below).
+# -P records the supervisor, not its application child.
 procname="/usr/sbin/daemon"
+supervisor_title='daemon: /usr/local/bin/freefsm\[[0-9]+\]'
 
 start_cmd="freefsm_start"
 stop_cmd="freefsm_stop"
+status_cmd="freefsm_status"
+restart_cmd="freefsm_restart"
 
 freefsm_start() {
+    if [ -L "${pidfile}" ] || { [ -e "${pidfile}" ] && [ ! -f "${pidfile}" ]; }; then
+        echo "Unsafe ${name} supervisor pidfile: ${pidfile}" >&2
+        return 1
+    fi
     echo "Starting ${name}."
     # Close inherited SSH/console descriptors in the supervisor. Application
     # stdout/stderr go to syslog; only the application opens its configured log.
-    /usr/sbin/daemon -f -P "${pidfile}" -u "${freefsm_user}" \
+    /usr/sbin/daemon -f -P "${pidfile}" -u "${freefsm_user}" -t /usr/local/bin/freefsm \
         -S -T freefsm \
         "${command}" -config "${freefsm_config}"
 }
 
+freefsm_supervisor() {
+    # An unlocked stale pidfile can point to another live daemon after PID
+    # reuse. Only daemon(8) removes its locked supervisor pidfile.
+    [ -f "${pidfile}" ] && [ ! -L "${pidfile}" ] &&
+        pgrep -L -F "${pidfile}" -U root -fx "${supervisor_title}"
+}
+
+freefsm_status() {
+    local supervisor
+    if supervisor=$(freefsm_supervisor); then
+        echo "${name} supervisor is running as pid ${supervisor}."
+        return 0
+    fi
+    echo "${name} supervisor is not running or could not be verified."
+    return 1
+}
+
 freefsm_stop() {
-    if [ -f "${pidfile}" ]; then
-        read _pid < "${pidfile}"
-        if [ -n "$(check_pidfile "${pidfile}" "${procname}")" ]; then
-            echo "Stopping ${name}."
-            kill "${_pid}" && wait_for_pids "${_pid}"
-        fi
-        rm -f "${pidfile}"
-    else
-        echo "${name} not running? (check ${pidfile})"
+    local supervisor
+    supervisor=$(freefsm_supervisor) || {
+        echo "Cannot verify ${name} supervisor (check ${pidfile})." >&2
+        return 1
+    }
+    echo "Stopping ${name} supervisor (pid ${supervisor})."
+    # Recheck the lock and title at signal time. daemon(3) made the supervisor
+    # a session leader; a replacement instance has a different session ID.
+    pkill -TERM -L -F "${pidfile}" -U root -s "${supervisor}" -fx "${supervisor_title}" || {
+        echo "Could not signal verified ${name} supervisor." >&2
+        return 1
+    }
+    # Allow the application's 30-second drain plus supervisor teardown.
+    # pwait observes supervisor termination, not the child's exit status.
+    if ! pwait -t 35 "${supervisor}" || kill -0 "${supervisor}" 2>/dev/null; then
+        echo "Could not confirm ${name} supervisor stopped within 35 seconds." >&2
+        return 1
     fi
 }
 
-run_rc_command "$1"
+freefsm_restart() {
+    # A missing or unlocked regular file means no supervisor holds -P.
+    # Otherwise require a confirmed stop before attempting another start.
+    if [ -e "${pidfile}" ] || [ -L "${pidfile}" ]; then
+        if ! { [ -f "${pidfile}" ] && [ ! -L "${pidfile}" ] &&
+            lockf -kns -t 0 "${pidfile}" /usr/bin/true; }; then
+            freefsm_stop || return 1
+        fi
+    fi
+    freefsm_start
+}
+
+(
+    # rc.subr consults check_pidfile before invoking a custom start. Its
+    # generic unlocked check would block startup after PID reuse. Scope the
+    # override to this service even when rc sources scripts in a shared shell.
+    check_pidfile() { freefsm_supervisor 2>/dev/null; }
+    run_rc_command "$1"
+)

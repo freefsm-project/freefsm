@@ -26,6 +26,7 @@ func (*Manager) Status(actorID int64, id string) (Operation, error)
 func (*Manager) StatusCapability(id string) (Operation, error)
 func (*Manager) OpenDownload(actorID int64, id string) (io.ReadCloser, string, int64, error)
 func (*Manager) RefreshConnections() error
+func (*Manager) BeginShutdown()
 func (*Manager) Shutdown()
 ```
 
@@ -35,6 +36,26 @@ func (*Manager) Shutdown()
 `replacing-database`, `replacing-files`, `protecting-instance`, `committing`,
 `rolling-back`, `complete`, and `failed`. Errors exposed through status and startup
 recovery are sanitized; structured operator diagnostics are described below.
+
+`BeginShutdown` closes job admission and cancels running transfers. Validation
+after upload EOF and accepted restores are independent of browser disconnects.
+`Shutdown` joins admitted jobs before releasing their leases. If a destructive
+restore is interrupted, the verified recovery copy and journal remain for the
+next startup's `Recover` gate.
+
+On Linux and FreeBSD the engine resolves `pg_dump` and `pg_restore` on the
+service PATH as usual. A private child of the running executable owns each
+invocation, observes service death through a pipe, and waits for the wrapper
+and its descendants. This works with [native FreeBSD client binaries](https://cgit.freebsd.org/ports/tree/databases/postgresql16-server/pkg-plist-client),
+[Debian's `pg_wrapper`](https://salsa.debian.org/postgresql/postgresql-common/-/blob/debian/278/pg_wrapper)
+(`exec` of the selected client), and wrappers that fork and wait. A wrapper's
+zero exit does not certify work its descendants failed to finish: the engine
+fails the invocation and follows the restore journal's rollback decision. A kernel
+file lock in the state directory lasts through reaping. Before destructive
+rollback the engine also checks PostgreSQL for a surviving restore backend
+under the destination role, including the default `pg_restore` name used by
+older clients. If either check cannot establish quiescence within five seconds,
+startup leaves maintenance and recovery evidence intact for another attempt.
 
 ## Composition contract
 

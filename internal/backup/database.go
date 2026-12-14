@@ -21,11 +21,18 @@ import (
 )
 
 func (m *Manager) connect(ctx context.Context) (*pgx.Conn, error) {
+	return m.connectAs(ctx, "")
+}
+
+func (m *Manager) connectAs(ctx context.Context, application string) (*pgx.Conn, error) {
 	c, e := pgx.ParseConfig(m.cfg.DSN)
 	if e != nil {
 		return nil, e
 	}
 	c.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	if application != "" {
+		c.RuntimeParams["application_name"] = application
+	}
 	return pgx.ConnectConfig(ctx, c)
 }
 
@@ -48,6 +55,9 @@ func (m *Manager) command(ctx context.Context, tool string, out io.Writer, args 
 		u.User = url.User(c.User)
 		q := u.Query()
 		q.Del("password")
+		if tool == "pg_restore" {
+			q.Set("application_name", restoreApplicationName)
+		}
 		u.RawQuery = q.Encode()
 		cmd.Args = append(cmd.Args, "--dbname="+u.String())
 	}
@@ -55,7 +65,7 @@ func (m *Manager) command(ctx context.Context, tool string, out io.Writer, args 
 	cmd.Stdout = output
 	stderr := &stderrSignals{}
 	cmd.Stderr = stderr
-	if e = cmd.Run(); e != nil {
+	if e = m.runTool(ctx, cmd); e != nil {
 		diagnostic := commandDiagnostic(tool, e, stderr)
 		if ctx.Err() != nil {
 			return errors.Join(ctx.Err(), diagnostic)
@@ -111,7 +121,7 @@ func (m *Manager) preflight(ctx context.Context) error {
 	if e = c.QueryRow(ctx, `SELECT pg_database_size(current_database())`).Scan(&databaseBytes); e != nil {
 		return e
 	}
-	files, e := inventory(m.cfg.UploadDir)
+	files, e := inventory(ctx, m.cfg.UploadDir)
 	if e != nil {
 		return e
 	}
@@ -123,12 +133,15 @@ func (m *Manager) preflight(ctx context.Context) error {
 		return e
 	}
 	for _, tool := range []string{"pg_dump", "pg_restore"} {
-		b, e := exec.CommandContext(ctx, tool, "--version").Output()
+		cmd := exec.CommandContext(ctx, tool, "--version")
+		var output strings.Builder
+		cmd.Stdout = &boundedWriter{w: &output, remaining: 4096}
+		e := m.runTool(ctx, cmd)
 		if e != nil {
 			return classified(FailureToolUnavailable, commandDiagnostic(tool, e, &stderrSignals{}))
 		}
 		re := regexp.MustCompile(`\b(\d+)\.`)
-		v := re.FindStringSubmatch(string(b))
+		v := re.FindStringSubmatch(output.String())
 		if len(v) != 2 || v[1] != strconv.Itoa(version/10000) {
 			return engineFailure(FailureToolCompatibility, "PostgreSQL tools must match server major version")
 		}
@@ -224,7 +237,7 @@ func readData(ctx context.Context, c *pgx.Conn, p string, review *payloadReview,
 		return e
 	}
 	defer f.Close()
-	var input io.Reader = f
+	var input io.Reader = &contextReader{ctx, f}
 	if digest != nil {
 		input = io.TeeReader(input, digest)
 	}
@@ -442,7 +455,7 @@ func (m *Manager) apply(ctx context.Context, trusted, data, reviewedDigest strin
 	if e := m.advanceGeneration(); e != nil {
 		return e
 	}
-	c, e := m.connect(ctx)
+	c, e := m.connectAs(ctx, restoreApplicationName)
 	if e != nil {
 		return e
 	}
@@ -523,7 +536,7 @@ func (m *Manager) mappings(ctx context.Context) ([]pathMapping, error) {
 	return out, rows.Err()
 }
 func (m *Manager) protect(ctx context.Context, paths []pathMapping) error {
-	c, e := m.connect(ctx)
+	c, e := m.connectAs(ctx, restoreApplicationName)
 	if e != nil {
 		return e
 	}
@@ -712,13 +725,13 @@ func (m *Manager) localSchema(ctx context.Context, dir string) (string, error) {
 	return schemaHash(filepath.Join(dir, "pre-data.sql"), filepath.Join(dir, "post-data.sql"))
 }
 
-func dataStructure(p string) (map[string]string, error) {
+func dataStructure(ctx context.Context, p string) (map[string]string, error) {
 	f, e := os.Open(p)
 	if e != nil {
 		return nil, e
 	}
 	defer f.Close()
-	r := bufio.NewReaderSize(f, 65536)
+	r := bufio.NewReaderSize(&contextReader{ctx, f}, 65536)
 	out := map[string]string{}
 	for {
 		line, e := readLine(r)
@@ -740,7 +753,7 @@ func dataStructure(p string) (map[string]string, error) {
 	}
 }
 func (m *Manager) validateStructure(ctx context.Context, dir string) error {
-	got, e := dataStructure(filepath.Join(dir, "data.sql"))
+	got, e := dataStructure(ctx, filepath.Join(dir, "data.sql"))
 	if e != nil {
 		return e
 	}

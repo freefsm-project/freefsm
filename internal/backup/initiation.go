@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"syscall"
+	"time"
 )
 
 var ErrInitiated = errors.New("backup action already admitted; query the same capability")
@@ -40,7 +41,7 @@ func (m *Manager) initiationPath(id string) string {
 }
 
 func (m *Manager) admitInitiation(actor ActivityActor, id, kind string) error {
-	if !initiationID.MatchString(id) || !m.validActor(actor) {
+	if m.lifetime.Err() != nil || !initiationID.MatchString(id) || !m.validActor(actor) {
 		return ErrInvalid
 	}
 	if err := privateDir(m.initiationRoot()); err != nil {
@@ -54,10 +55,26 @@ func (m *Manager) admitInitiation(actor ActivityActor, id, kind string) error {
 		return err
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return err
+	// Wait for concurrent issuers as usual, but release the HTTP handler on
+	// shutdown even if another process still holds the receipt lock.
+	for {
+		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+		select {
+		case <-m.lifetime.Done():
+			return ErrInvalid
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	if m.lifetime.Err() != nil {
+		return ErrInvalid
+	}
 	if _, err := os.Lstat(m.initiationPath(id)); err == nil {
 		return ErrInitiated
 	} else if !errors.Is(err, os.ErrNotExist) {

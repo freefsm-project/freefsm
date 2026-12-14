@@ -87,7 +87,7 @@ func TestPostApplyCredentialMismatchBoundsDatabaseRead(t *testing.T) {
 	if err := os.WriteFile(path, []byte(sql), 0600); err != nil {
 		t.Fatal(err)
 	}
-	j.dataDigest, err = digestFile(path)
+	j.dataDigest, err = digestFile(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestOversizeCredentialCaptureAndReviewLeaveInstallationsIntact(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	sum, err := digestFile(dump)
+	sum, err := digestFile(t.Context(), dump)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestOversizeCredentialCaptureAndReviewLeaveInstallationsIntact(t *testing.T
 		t.Fatal(err)
 	}
 	man := manifest{Format: 1, Source: "fixture", BuildKind: BuildDevelopment, Version: "dev", Commit: "none", Captured: time.Now().UTC(), Schema: schema, Payloads: []payload{{Name: "database.dump", Size: info.Size(), SHA256: sum}}}
-	if err := seal(dir, archivePassword, man); err != nil {
+	if err := seal(t.Context(), dir, archivePassword, man); err != nil {
 		t.Fatal(err)
 	}
 	reader, err := os.Open(filepath.Join(dir, "archive.age"))

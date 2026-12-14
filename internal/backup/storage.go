@@ -144,7 +144,7 @@ func (w *capacityWriter) Write(p []byte) (int, error) {
 	w.sinceCheck -= int64(n)
 	return n, e
 }
-func copyFile(dst, src string) error {
+func copyFile(ctx context.Context, dst, src string) error {
 	in, e := os.Open(src)
 	if e != nil {
 		return e
@@ -154,17 +154,20 @@ func copyFile(dst, src string) error {
 	if e != nil {
 		return e
 	}
-	_, e = io.Copy(out, in)
+	_, e = io.Copy(out, &contextReader{ctx, in})
 	if e == nil {
 		e = out.Sync()
 	}
 	return errors.Join(e, out.Close())
 }
-func inventory(root string) ([]payload, error) {
+func inventory(ctx context.Context, root string) ([]payload, error) {
 	var out []payload
 	var total int64
 	var metadataBytes int
 	e := filepath.WalkDir(root, func(p string, d os.DirEntry, e error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if e != nil {
 			return e
 		}
@@ -198,7 +201,7 @@ func inventory(root string) ([]payload, error) {
 			return e
 		}
 		h := sha256.New()
-		n, e := io.Copy(h, f)
+		n, e := io.Copy(h, &contextReader{ctx, f})
 		e = errors.Join(e, f.Close())
 		if e != nil {
 			return e
@@ -208,11 +211,11 @@ func inventory(root string) ([]payload, error) {
 	})
 	return out, e
 }
-func copyTree(dst, src string) error {
+func copyTree(ctx context.Context, dst, src string) error {
 	if e := privateDir(dst); e != nil {
 		return e
 	}
-	items, e := inventory(src)
+	items, e := inventory(ctx, src)
 	if e != nil {
 		return e
 	}
@@ -221,10 +224,10 @@ func copyTree(dst, src string) error {
 		if e := os.MkdirAll(filepath.Dir(p), 0700); e != nil {
 			return e
 		}
-		if e := copyFile(p, filepath.Join(src, v.Name)); e != nil {
+		if e := copyFile(ctx, p, filepath.Join(src, v.Name)); e != nil {
 			return e
 		}
-		digest, e := digestFile(p)
+		digest, e := digestFile(ctx, p)
 		if e != nil {
 			return e
 		}
@@ -242,7 +245,7 @@ func copyTree(dst, src string) error {
 		return nil
 	})
 }
-func seal(dir, password string, m manifest) error {
+func seal(ctx context.Context, dir, password string, m manifest) error {
 	r, e := age.NewScryptRecipient(password)
 	if e != nil {
 		return e
@@ -287,7 +290,7 @@ func seal(dir, password string, m manifest) error {
 		if e != nil {
 			return e
 		}
-		_, e = io.Copy(t, in)
+		_, e = io.Copy(t, &contextReader{ctx, in})
 		e = errors.Join(e, in.Close())
 		if e != nil {
 			return e
@@ -301,7 +304,7 @@ func seal(dir, password string, m manifest) error {
 	}
 	return f.Sync()
 }
-func unseal(dir, password string) (manifest, error) {
+func unseal(ctx context.Context, dir, password string) (manifest, error) {
 	var m manifest
 	f, e := os.Open(filepath.Join(dir, "archive.age"))
 	if e != nil {
@@ -313,7 +316,7 @@ func unseal(dir, password string) (manifest, error) {
 		return m, e
 	}
 	id.SetMaxWorkFactor(18)
-	r, e := age.Decrypt(f, id)
+	r, e := age.Decrypt(&contextReader{ctx, f}, id)
 	if e != nil {
 		return m, classified(FailureArchiveAuthentication, e)
 	}
@@ -409,14 +412,14 @@ func unseal(dir, password string) (manifest, error) {
 	}
 	return m, privateDir(filepath.Join(dir, "uploads"))
 }
-func digestFile(p string) (string, error) {
+func digestFile(ctx context.Context, p string) (string, error) {
 	f, e := os.Open(p)
 	if e != nil {
 		return "", e
 	}
 	defer f.Close()
 	h := sha256.New()
-	_, e = io.Copy(h, f)
+	_, e = io.Copy(h, &contextReader{ctx, f})
 	return fmt.Sprintf("%x", h.Sum(nil)), e
 }
 
@@ -430,11 +433,11 @@ func (j *job) verifyStagedData(ctx context.Context) error {
 	if digest != j.dataDigest {
 		return engineFailure(FailureArchiveIntegrity, "staged database data changed after review")
 	}
-	return j.verifyFilesAt(filepath.Join(j.dir, "uploads"))
+	return j.verifyFilesAt(ctx, filepath.Join(j.dir, "uploads"))
 }
 
-func (j *job) verifyFilesAt(root string) error {
-	files, err := inventory(root)
+func (j *job) verifyFilesAt(ctx context.Context, root string) error {
+	files, err := inventory(ctx, root)
 	if err != nil {
 		return err
 	}

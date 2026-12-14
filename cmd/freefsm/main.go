@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -40,15 +41,9 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
-func main() {
-	if err := run(); err != nil {
-		slog.Error("freefsm stopped", "error", err)
-		os.Exit(1)
-	}
-}
-
-func run() error {
+func run(ctx context.Context, phase *processPhase) (result error) {
 	configFile := flag.String("config", "", "path to config file (optional)")
+	migrateOnly := flag.Bool("migrate", false, "recover the installation, check compatibility, apply pending migrations and exit")
 	seedFlag := flag.Bool("seed", false, "seed demo data and exit")
 	recoverAdmin := flag.String("recover-admin", "", "reset an existing enabled Admin by email; read password and confirmation from stdin, then exit")
 	workflowPreflight := flag.String("workflow-preflight", "", "write pre-044 workflow evidence to a new restricted JSON file and exit")
@@ -61,6 +56,15 @@ func run() error {
 		return nil
 	})
 	flag.Parse()
+	service := credentialAction == "" && !*migrateOnly && !*seedFlag && *recoverAdmin == "" && *workflowPreflight == ""
+	if service {
+		// Losing the supervisor's logging pipe is not a request to terminate.
+		// One-shot commands retain normal Unix output-pipeline semantics.
+		signal.Ignore(syscall.SIGPIPE)
+	}
+	if *migrateOnly && (*seedFlag || *recoverAdmin != "" || *workflowPreflight != "" || credentialAction != "" || flag.NArg() != 0) {
+		return errors.New("-migrate cannot be combined with another operation or positional arguments")
+	}
 	if credentialAction != "" && (*workflowPreflight != "" || *seedFlag || *recoverAdmin != "" || flag.NArg() != 0) {
 		return errors.New("-credentials cannot be combined with another operation or positional arguments")
 	}
@@ -101,11 +105,26 @@ func run() error {
 			return err
 		}
 		defer f.Close()
-		logWriter = io.MultiWriter(logWriter, f)
+		phase.logFile.Store(f)
+		logWriter = io.MultiWriter(f, logWriter)
 	}
 
 	logger := slog.New(slog.NewTextHandler(logWriter, &slog.HandlerOptions{Level: logLevel}))
 	slog.SetDefault(logger)
+	// Lifecycle evidence has an independent logger so a blocked application
+	// handler or an elevated application log threshold does not suppress it.
+	phase.logger.Store(slog.New(slog.NewTextHandler(logWriter, nil)))
+	defer func() {
+		if service {
+			result = serviceResult(ctx, result)
+		}
+		if ctx.Err() != nil && result == nil {
+			phase.log("shutdown", "outcome", "clean", "phase", phase.value.Load())
+		}
+		if result != nil {
+			slog.Error("freefsm stopped", "error", result)
+		}
+	}()
 
 	slog.Info("starting freefsm", "version", config.Version, "commit", config.Commit)
 	control, err := instancecontrol.New(cfg.StateDir)
@@ -141,11 +160,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	defer manager.Shutdown()
 	if credentialAction != "" {
-		return runCredentialMaintenance(context.Background(), cfg.DSN(), control, credentialAction, os.Stdin, os.Stdout)
+		return runCredentialMaintenance(ctx, cfg.DSN(), control, credentialAction, os.Stdin, os.Stdout)
 	}
-	if err := manager.Recover(context.Background()); err != nil {
+	phase.set("recovery")
+	if err := manager.Recover(ctx); err != nil {
 		return err
 	}
 	// Reserve startup against another process's operation until all migrations,
@@ -156,9 +175,9 @@ func run() error {
 	}
 	defer startupUnlock()
 	if *recoverAdmin != "" {
-		return recoverAdminPassword(cfg, control, *recoverAdmin)
+		return recoverAdminPassword(ctx, cfg, control, *recoverAdmin)
 	}
-	startupCtx, startupRelease, err := control.Enter(context.Background())
+	startupCtx, startupRelease, err := control.Enter(ctx)
 	if err != nil {
 		return err
 	}
@@ -202,10 +221,14 @@ func run() error {
 	}
 	pool = db.Pool
 	slog.Info("database connected")
+	phase.set("preflight")
 	preflightCtx, preflightCancel := context.WithTimeout(startupCtx, 15*time.Second)
 	err = db.CheckCompatibility(preflightCtx)
 	preflightCancel()
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return err
 	}
 
@@ -216,11 +239,18 @@ func run() error {
 	for _, warning := range integrationWarnings {
 		slog.Warn("integration preflight", "review", warning)
 	}
+	if err := db.CheckMigrationSource(startupCtx); err != nil {
+		return err
+	}
+	phase.set("migration")
 	if err := db.Migrate(startupCtx, database.MigrationFS()); err != nil {
 		slog.Error("database migrate", "error", err)
 		return err
 	}
 	slog.Info("database migrations applied")
+	if *migrateOnly {
+		return nil
+	}
 
 	if *seedFlag {
 		sqldb, err := openEntDB(cfg.DSN())
@@ -249,6 +279,10 @@ func run() error {
 	defer entClient.Close()
 	// Drain engine jobs before closing either application client on every exit.
 	defer manager.Shutdown()
+	workCtx, stopWorkers := context.WithCancel(ctx)
+	defer stopWorkers()
+	stopBackup := context.AfterFunc(workCtx, manager.BeginShutdown)
+	defer stopBackup()
 
 	webRouter := chi.NewRouter()
 	webRouter.Use(middleware.Flash)
@@ -269,11 +303,9 @@ func run() error {
 	applicationHandler := newApplicationHandler(
 		apiv1.NewRouterWithDelivery(db.Pool, entClient, sessions, cfg.API, requestBudgets, deliveryService, services.NewFileService(entClient, objectref.NewEntDirectory(entClient), cfg.UploadDir, cfg.MaxUploadSize)),
 		webRouter,
-		instanceRoutes{control: control, refresh: manager.RefreshConnections, backup: backupRouter, apiOrigins: cfg.API.CORSOrigins},
+		instanceRoutes{control: control, refresh: manager.RefreshConnections, backup: backupRouter, apiOrigins: cfg.API.CORSOrigins, lifetime: workCtx},
 	)
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 	workerEmail := services.NewEmailService(services.NewCompanySettingsService(entClient))
 	workerEmail.SetInstanceControl(control)
 	worker := &delivery.Worker{
@@ -282,87 +314,62 @@ func run() error {
 		Hook:    statusflow.NewAcceptanceHook(statusflow.New(db.Pool)),
 	}
 	srv := newHTTPServer(cfg.Addr, applicationHandler)
-	listener, err := net.Listen("tcp", srv.Addr)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", srv.Addr)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return errors.New("cannot bind FREEFSM_ADDR; check the TCP address, port availability and service permissions")
 	}
 	startupRelease()
 	startupUnlock()
-	workerDone := make(chan struct{})
-	recoveryDone := make(chan struct{})
-	exportDone := make(chan struct{})
-	leaseBillingDone := make(chan struct{})
-	go func() {
-		defer close(leaseBillingDone)
-		if err := authorization.New(db.Pool).RunLeaseBilling(ctx, control, manager.RefreshConnections); err != nil && !errors.Is(err, context.Canceled) {
-			slog.Error("Lease billing worker stopped", "error", err)
-		}
-	}()
-	go func() {
-		defer close(exportDone)
-		if err := exports.Product(db.Pool).Run(ctx, control, manager.RefreshConnections); err != nil && !errors.Is(err, context.Canceled) {
-			slog.Error("export worker stopped")
-		}
-	}()
-	go func() {
-		defer close(recoveryDone)
-		if err := services.NewPasswordResetService(entClient, db.Pool).RunDispatch(ctx, workerEmail, manager.RefreshConnections); err != nil && !errors.Is(err, context.Canceled) {
-			slog.Error("recovery worker stopped")
-		}
-	}()
-	go func() {
-		defer close(workerDone)
-		if err := worker.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-			slog.Error("document delivery worker stopped", "error", err)
-		}
-	}()
-
-	serverErr := make(chan error, 1)
-	go func() {
-		slog.Info("listening", "addr", listener.Addr())
-		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serverErr <- err
-		}
-	}()
-
-	select {
-	case err := <-serverErr:
-		slog.Error("server", "error", err)
-		stop()
-		serverErr = nil
-	case <-ctx.Done():
+	srv.BaseContext = func(net.Listener) context.Context { return workCtx }
+	var workers sync.WaitGroup
+	startWorker := func(name string, run func(context.Context) error) {
+		workers.Go(func() {
+			if workCtx.Err() != nil {
+				return
+			}
+			if err := run(workCtx); err != nil && !errors.Is(err, context.Canceled) {
+				slog.Error("worker stopped", "worker", name, "error", err)
+			}
+		})
 	}
-
-	slog.Info("shutting down")
-	// Cancellation reaches active billing transactions before application pools
-	// close; wait for rollback/commit and admission release on every exit path.
-	defer func() { stop(); <-leaseBillingDone }()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		slog.Error("server shutdown", "error", err)
+	if err := ctx.Err(); err != nil {
+		_ = listener.Close()
 		return err
 	}
-	select {
-	case <-workerDone:
-	case <-shutdownCtx.Done():
-		slog.Warn("document delivery worker drain timed out")
+	phase.set("serving")
+	startWorker("lease billing", func(ctx context.Context) error {
+		return authorization.New(db.Pool).RunLeaseBilling(ctx, control, manager.RefreshConnections)
+	})
+	startWorker("export", func(ctx context.Context) error {
+		return exports.Product(db.Pool).Run(ctx, control, manager.RefreshConnections)
+	})
+	startWorker("recovery dispatch", func(ctx context.Context) error {
+		return services.NewPasswordResetService(entClient, db.Pool).RunDispatch(ctx, workerEmail, manager.RefreshConnections)
+	})
+	startWorker("document delivery", worker.Run)
+	// Shutdown joins active handlers; the independent process deadline includes
+	// this wait, worker/manager joins, transaction cleanup and database closes.
+	shutdownDone := make(chan error, 1)
+	context.AfterFunc(workCtx, func() {
+		phase.set("draining")
+		shutdownDone <- srv.Shutdown(context.Background())
+	})
+	slog.Info("listening", "addr", listener.Addr())
+	err = srv.Serve(serviceListener{Listener: listener, lifetime: workCtx})
+	stopWorkers()
+	shutdownErr := <-shutdownDone
+	workers.Wait()
+	phase.set("cleanup")
+	if !errors.Is(err, http.ErrServerClosed) {
+		return errors.Join(err, shutdownErr)
 	}
-	manager.Shutdown()
-	select {
-	case <-exportDone:
-	case <-shutdownCtx.Done():
-		slog.Warn("export worker drain timed out")
-	}
-	select {
-	case <-recoveryDone:
-	case <-shutdownCtx.Done():
-		slog.Warn("recovery worker drain timed out")
-	}
-	if serverErr == nil {
-		return errors.New("HTTP server stopped unexpectedly")
-	}
-	return nil
+	return shutdownErr
 }
 
 func openEntDB(dsn string) (*sql.DB, error) {

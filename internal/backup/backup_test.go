@@ -199,7 +199,7 @@ func TestEncryptedCrossRoleRestoreAndRecovery(t *testing.T) {
 	if _, e = dst.capture(ctx, recovery, "rollback"); e != nil {
 		t.Fatal(e)
 	}
-	items, e := inventory(recovery)
+	items, e := inventory(t.Context(), recovery)
 	if e != nil {
 		t.Fatal(e)
 	}

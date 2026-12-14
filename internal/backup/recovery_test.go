@@ -256,12 +256,12 @@ func TestAuthenticatedEOFAndWrongPassword(t *testing.T) {
 	if e := os.WriteFile(filepath.Join(dir, "database.dump"), []byte("payload"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	items, e := inventory(dir)
+	items, e := inventory(t.Context(), dir)
 	if e != nil {
 		t.Fatal(e)
 	}
 	man := manifest{Format: 1, Source: "source", Version: "v1.2.3", Commit: "abcdef1234567", Captured: time.Now(), Payloads: items}
-	if e = seal(dir, "correct password", man); e != nil {
+	if e = seal(t.Context(), dir, "correct password", man); e != nil {
 		t.Fatal(e)
 	}
 	original, e := os.ReadFile(filepath.Join(dir, "archive.age"))
@@ -284,7 +284,7 @@ func TestAuthenticatedEOFAndWrongPassword(t *testing.T) {
 			if e := os.WriteFile(filepath.Join(out, "archive.age"), bytes, 0600); e != nil {
 				t.Fatal(e)
 			}
-			_, e := unseal(out, password)
+			_, e := unseal(t.Context(), out, password)
 			if (e == nil) != (kind == "valid") {
 				t.Fatalf("authentication result: %v", e)
 			}
@@ -311,12 +311,12 @@ func TestArchiveBuildIdentityCompatibility(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "database.dump"), []byte("payload"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			items, err := inventory(dir)
+			items, err := inventory(t.Context(), dir)
 			if err != nil {
 				t.Fatal(err)
 			}
 			man := manifest{Format: 1, Source: "source", Captured: time.Now(), BuildKind: tc.kind, Version: tc.version, Commit: tc.commit, Payloads: items}
-			if err := seal(dir, "password", man); err != nil {
+			if err := seal(t.Context(), dir, "password", man); err != nil {
 				t.Fatal(err)
 			}
 			out := t.TempDir()
@@ -327,7 +327,7 @@ func TestArchiveBuildIdentityCompatibility(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(out, "archive.age"), b, 0600); err != nil {
 				t.Fatal(err)
 			}
-			got, err := unseal(out, "password")
+			got, err := unseal(t.Context(), out, "password")
 			if tc.want == "" {
 				if err == nil {
 					t.Fatal("invalid identity accepted")

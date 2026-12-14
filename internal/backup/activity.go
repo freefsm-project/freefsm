@@ -117,7 +117,7 @@ func (m *Manager) finishActivity(j *job, failure Failure) error {
 	if err := m.savePending(event); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(m.lifetime, 30*time.Second)
 	defer cancel()
 	return m.replayPending(ctx)
 }
@@ -128,8 +128,8 @@ func (m *Manager) cancelJob(j *job, unlock func()) {
 	m.mu.Unlock()
 	_ = os.RemoveAll(j.dir)
 	_ = j.lease.Close()
-	m.wg.Done()
 	unlock()
+	m.wg.Done()
 }
 
 // RecordDownload is called after OpenDownload and before the first stream byte.
