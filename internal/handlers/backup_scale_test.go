@@ -29,6 +29,7 @@ import (
 	entsql "entgo.io/ent/dialect/sql"
 	"github.com/freefsm-project/freefsm/internal/backup"
 	"github.com/freefsm-project/freefsm/internal/config"
+	"github.com/freefsm-project/freefsm/internal/credentials"
 	"github.com/freefsm-project/freefsm/internal/database"
 	"github.com/freefsm-project/freefsm/internal/ent"
 	"github.com/freefsm-project/freefsm/internal/instancecontrol"
@@ -143,7 +144,7 @@ func TestBackupBrowserNginxScale(t *testing.T) {
 		f.actor = actor.ID
 		f.email = actor.Email
 		settings := f.client.CompanySettings.Query().FirstX(ctx)
-		f.client.CompanySettings.UpdateOne(settings).SetCompanyID(f.company).SetBusinessName(fmt.Sprintf("Instance %d", i)).SetSMTPPassword(fmt.Sprintf("smtp-%d", i)).SaveX(ctx)
+		f.client.CompanySettings.UpdateOne(settings).SetCompanyID(f.company).SetBusinessName(fmt.Sprintf("Instance %d", i)).SetSMTPPassword(backupSMTPFixture(t, i)).SaveX(ctx)
 		f.sessions = services.NewSessionService(db.Pool)
 		f.web, err = f.sessions.Create(ctx, actor.ID)
 		scaleCheck(t, err)
@@ -176,6 +177,7 @@ func TestBackupBrowserNginxScale(t *testing.T) {
 		defer server.Close()
 		f.origin = scaleNginx(t, ctx, root, i, server.URL, string(location))
 	}
+	t.Setenv("FREEFSM_CREDENTIAL_KEYS", destinationBackupKey+","+sourceBackupKey)
 	src, dst := &instances[0], &instances[1]
 	// Real database-linked customer attachments, each below the ordinary 25 MiB
 	// attachment limit. crypto/rand content cannot compress away the transfer.
@@ -289,7 +291,8 @@ func TestBackupBrowserNginxScale(t *testing.T) {
 		t.Fatalf("restored database file references: %d/%d", count, bytes)
 	}
 	settings := dst.client.CompanySettings.Query().OnlyX(ctx)
-	if settings.BusinessName != "Instance 0" || settings.SMTPPassword != "smtp-0" || !dst.control.EmailDisabled() {
+	password, err := credentials.Open(settings.SMTPPassword)
+	if err != nil || password != "smtp-0" || settings.BusinessName != "Instance 0" || !dst.control.EmailDisabled() {
 		t.Fatal("settings/email overrides not restored")
 	}
 	for _, f := range instances {

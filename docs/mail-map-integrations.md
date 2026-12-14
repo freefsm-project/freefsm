@@ -23,8 +23,9 @@ The legacy combined settings form no longer writes integration settings.
 ## Operator keys and credentials
 
 Set `FREEFSM_CREDENTIAL_KEYS` to a comma-separated list of base64-encoded **32-byte
-random keys**, active write key first. Generate a key with `openssl rand -base64
-32`. Keep keys in the service environment or restricted configuration file
+random keys**, active write key first. Generate each key directly into restricted
+secret storage (for example, redirect `openssl rand -base64 32` to a new private
+file with `umask 077`). Keep keys in the service environment or restricted configuration file
 loaded by `-config`; existing environment variables take precedence over file
 values. Restrict that file to the service account/operator. Keys are independent
 of session and bootstrap secrets. Restart the service after operator changes.
@@ -35,24 +36,137 @@ password fields are always empty. Blank retains/re-encrypts the saved password;
 the explicit Remove checkbox clears it. Validation, audit and provider errors
 never include passwords, ciphertext, AUTH payloads, or raw SMTP diagnostic text.
 
-For lossless rotation, install `new,old` keys, restart, and save Mail settings
-with the password blank. This decrypts with an available key and re-encrypts with
-the active key. Verify the configuration before retiring the old **live** key.
-Retain old keys separately for historical archives. Product users cannot recover
-the plaintext through the settings interface.
+### All-row rotation and retirement drill
 
-Startup rejects malformed configured keys or recognized encrypted credentials
-whose keys are unavailable. The read-only startup preflight and settings views
-identify legacy plaintext/unknown formats for explicit review without rewriting
-or automatically sending mail. Replace the credential through Mail settings (or
-explicitly remove it). Original stored values remain intact until that action.
+Use the `-credentials` modes of the installed binary that implements this
+procedure. The published #107 prerelease is a separate artifact. Rehearse on
+each native target with disposable data, blocked external egress and no real
+mail. Use the same service account, effective configuration, working directory,
+database and state directory for maintenance as for normal service startup.
+For the commands below set `conf` to `/etc/freefsm.conf` on Linux or
+`/usr/local/etc/freefsm.conf` on FreeBSD. Examples assume a shell already
+running as the service user with the service's effective group from `/`, with
+tracing off. Always specify the operation: an explicit empty `-credentials=`
+is rejected; it does not start the service.
 
-Authenticated encrypted backup manifests retain the encrypted credential records
-needed to verify destination key availability. Restore validates keys before
-destruction, rechecks before replacement, and validates actual restored records
-before committing. Missing keys fail with operator remediation; they never
-produce a successful recovery with unusable credentials. Keys themselves are
-external to the archive and must be backed up separately.
+1. Start with a populated, compatible archive made **before** rotation,
+   its archive password, and a separately secured copy of every key it needs.
+   Keep a recoverable private database/storage backup before altering a legacy
+   installation. Choose known populated rows for the rehearsal.
+2. Drain and stop **every** process that can write the instance, including
+   other service replicas. Prevent automatic relaunch. Update their launch
+   configurations and the maintenance environment to put the new key first
+   while retaining all required decryption keys. Check environment overrides
+   cannot silently select the old active key. With writers stopped, run:
+
+   ```sh
+   /usr/local/bin/freefsm -config "$conf" -credentials inventory
+   ```
+
+   Record this baseline inventory of row IDs, revisions and states. Check that the expected rows
+   exist; an empty inventory is not evidence of rotating a populated instance.
+   For `requires-provenance`, use the reviewed migration below. For an
+   `unreadable-envelope`, stop and recover the compatible format/original key.
+3. With writes still fenced, run these commands in order, continuing only on
+   success:
+
+   ```sh
+   /usr/local/bin/freefsm -config "$conf" -credentials rotate &&
+     /usr/local/bin/freefsm -config "$conf" -credentials verify-active
+   ```
+
+   Rotation checks each rewritten value against the original plaintext inside
+   the transaction. Verification checks **every nonempty row against the first
+   key alone**, even with fallback keys installed. An SMTP test, blank form
+   save or successful startup with both keys cannot establish this result.
+4. Only after that verification, remove the old keys from **all live** launch
+   configurations, keep external copies, and rerun `verify-active` with the
+   new-only configuration. Restart every writer under that configuration before
+   reopening access. On the disposable target, confirm normal startup, then
+   stop the service, repeat inventory and `verify-active` after that restart,
+   and resume. Match the baseline row IDs and empty/nonempty states. A successful
+   scan is a snapshot: a surviving writer using the old key can invalidate it.
+   On failure, keep writes stopped, restore the overlapping key ring and
+   re-inventory. Do not replace credentials, generate a fallback or discard keys.
+5. Live retirement does **not** retire archived keys. Preserve them for the
+   lifetime of every archive and rollback copy that depends on them. Exercise
+   one of those archives using the destination drill below.
+
+### Known pre-v1 plaintext
+
+Normal startup blocks on an unresolved SMTP credential before application
+migrations. On a private recovery copy, run `inventory` with the intended
+write key and any historical decryption keys. For **every** `requires-provenance`
+row, establish the historical writer and independently known original password.
+If either is unknown, stop. For example, the legacy literal `" AESGCM:mail"`
+(one leading space, uppercase letters as shown, quotes excluded) can migrate
+when its provenance and exact bytes match. Do not trim or case-fold it.
+Plausible encrypted envelopes, values encrypted under an unavailable key, and
+unknown versions in the canonical `aesgcm:` namespace cannot be approved as
+plaintext. Recover compatible keys or software instead of replacing the value.
+
+Prepare a JSON array privately with one object per reviewed row: numeric `id`,
+string `revision` from inventory on the **database being migrated**, `source` set
+to `pre-v1-smtp-plaintext`, and `expected_password` from the independent source.
+Stdin accepts an owner-only regular file, named FIFO or anonymous pipe on Linux
+and FreeBSD. Its owner must match the CLI's effective user and it must have no
+group or other permission bits. Create any pipe as that user; a pipe created by
+a root shell and passed into a service-user command fails the owner check.
+For the command below, create the review file with mode `0600`, owned by and
+readable by the CLI account, in a private directory outside the upload and
+state trees. The service configuration may be `0640`; review input may not.
+
+```sh
+/usr/local/bin/freefsm -config "$conf" -credentials migrate < "$private_review"
+```
+
+Never put the array in arguments, shell history, logs or evidence. Remove the
+temporary review input according to your secret-handling procedure. A missing,
+extra, stale or mismatched review aborts the transaction. If interrupted or
+uncertain, re-inventory before retrying; committed rows no longer need review.
+Continue with `rotate` and `verify-active` before normal startup. No provider
+contact or password display is needed.
+
+### Destination restore drill
+
+The backup engine accepts at most **32 MiB per stored encrypted credential**,
+including the `aesgcm:v1:` prefix and base64 text. This is an archive limit,
+not a limit on a live database value or a raw COPY row. Earlier writers that
+encrypted credentials put every envelope in a manifest limited to 32 MiB;
+none could publish a larger individual envelope. A newer archive can contain
+multiple individually eligible credentials totaling more than 32 MiB: it omits
+the optional inventory and validates the actual dump instead. Older plaintext
+credentials remain backupable, but restore review blocks until their provenance
+is resolved on the source. If capture or review reports an oversized envelope,
+preserve the source database, durable files, keys and original backup. Review
+the affected configuration before changing anything; rejection does not clear
+or shorten a password.
+
+Use two disposable instances with distinct accounts, database roles, upload and
+state roots, and host secrets. Keep both disconnected from real providers. Use
+a binary/format supported by the archive: all restores require the trusted
+local schema and inventory; release-to-release also requires exact version and
+commit. A schema-compatible development restore is not published-release proof.
+
+1. Keep the pre-rotation source archive. On the destination, use a new-only
+   ring that can read the destination's own settings but lacks the archive key.
+   As destination protected Administrator, upload the archive with its correct
+   archive password. Check key rejection, no ready-to-restore review, and that
+   a known destination record and file are intact.
+2. Stop the destination, add the separately preserved archive key **after** its
+   active key, and restart. Repeat upload. Review source and build identity;
+   confirm the destination name with the **destination** administrator's current
+   password. Check terminal completion, source records and file contents under
+   destination roots. Use a fresh sign-in with a **restored source account**.
+   Both pre-restore destination sessions and archived source sessions must be
+   denied. The archive password, login password and provider keys serve three
+   different purposes.
+3. Leave mail disabled across restart; do not use Test Email or release queued
+   deliveries. With the destination service stopped, inventory the restored
+   rows, rotate with the overlapping ring, then follow the active-only
+   verification and live retirement steps above. Record target, build, expected
+   row counts, exit status and observations only. Never include cookies,
+   authorization headers, passwords, ciphertext, config contents or key bytes.
 
 ## Transport, snapshots, and restore
 

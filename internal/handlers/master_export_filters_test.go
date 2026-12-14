@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -82,13 +83,44 @@ func TestMasterExportAssetFilterAndArchiveHTTP(t *testing.T) {
 	selected := client.Asset.Create().SetCompanyID(company).SetName("Selected placement").SetCustomerID(customer.ID).SetOwnershipClass("company_owned").SetAssetTypeID(typ.ID).SetDeletedAt(time.Now()).SaveX(ctx)
 	client.Asset.Create().SetCompanyID(company).SetName("Current equipment").SetOwnershipClass("company_owned").SetAssetTypeID(typ.ID).SaveX(ctx)
 	client.Asset.Create().SetCompanyID(company).SetName("Other archived equipment").SetOwnershipClass("company_owned").SetAssetTypeID(other.ID).SetDeletedAt(time.Now()).SaveX(ctx)
-	values := url.Values{"customer_id": {fmt.Sprint(customer.ID)}, "asset_type_id": {fmt.Sprint(typ.ID)}, "archived": {"1"}, "archived_only": {"1"}}
+	values := url.Values{"customer_id": {fmt.Sprint(customer.ID)}, "asset_type_id": {fmt.Sprint(typ.ID)}, "archived": {"1"}}
+	// Collection archived=1 means archived-only. archived_only belongs to the
+	// export contract and must not weaken the collection's strict URL parser.
+	expectStatus(t, router, cookie, "GET", "/assets?archived_only=1", 400)
 	page := requestBody(t, router, cookie, "GET", "/assets?"+values.Encode(), 200)
-	assertContains(t, page, "archived_only=1")
-	review := requestBody(t, router, cookie, "GET", "/assets/export?"+values.Encode(), 200)
+	link, _ := compositionExportHTML(t, page, "/assets/export")
+	if link == "" {
+		t.Fatal("missing Asset export link")
+	}
+	exportURL, err := url.Parse(link)
+	historyCheck(t, err)
+	for key, want := range map[string]string{
+		"customer_id": fmt.Sprint(customer.ID), "asset_type_id": fmt.Sprint(typ.ID),
+		"archived": "1", "archived_only": "1", "sort": "updated",
+	} {
+		if exportURL.Query().Get(key) != want {
+			t.Fatalf("rendered export link lost %s: %s", key, link)
+		}
+	}
+	review := requestBody(t, router, cookie, "GET", link, 200)
 	assertContains(t, review, "Archived records only")
-	values.Set("operation_id", newOperationKey())
-	path := masterPost(t, router, cookie, "/assets/export", values, 303)
+	_, form := compositionExportHTML(t, review, "/assets/export")
+	for key, expected := range exportURL.Query() {
+		if form.Get(key) != expected[0] {
+			t.Fatalf("review form lost %s: %v", key, form)
+		}
+	}
+	if form.Get("operation_id") == "" {
+		t.Fatal("missing review operation")
+	}
+	path := masterPost(t, router, cookie, "/assets/export", form, 303)
+	var raw []byte
+	historyCheck(t, pool.QueryRow(ctx, `SELECT options FROM export_jobs WHERE requester_id=$1 AND operation_id=$2`, admin, form.Get("operation_id")).Scan(&raw))
+	var accepted exports.AssetOptions
+	historyCheck(t, json.Unmarshal(raw, &accepted))
+	if accepted.CustomerID != customer.ID || accepted.AssetTypeID != typ.ID || !accepted.Archived || !accepted.ArchivedOnly || accepted.Sort != "updated" {
+		t.Fatalf("accepted Asset selection changed: %s", raw)
+	}
 	if _, err := exports.Product(pool).ProcessOne(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -77,56 +77,45 @@ func (h *EstimateHandler) authorizeEstimate(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *EstimateHandler) List(w http.ResponseWriter, r *http.Request) {
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	if page < 1 {
-		page = 1
-	}
-	perPage := 25
-	search := r.URL.Query().Get("search")
-	statusID, _ := strconv.ParseInt(r.URL.Query().Get("status_id"), 10, 64)
-	customerID, _ := strconv.ParseInt(r.URL.Query().Get("customer_id"), 10, 64)
-	validity := r.URL.Query().Get("valid")
-	var validOn []time.Time
-	if validity == "current" {
-		today, _ := time.Parse("2006-01-02", time.Now().In(middleware.CompanyLocation(r.Context())).Format("2006-01-02"))
-		validOn = []time.Time{today}
-	} else if validity != "" {
-		http.Error(w, "Unknown validity filter", 400)
+	query, valid := collectionQuery(w, r, "estimates")
+	if !valid {
 		return
 	}
-
-	var estimates []*ent.Estimate
-	var total int
-	var err error
-	if customerID > 0 {
-		estimates, total, err = h.svc.ListForCustomer(r.Context(), customerID, search, statusID, page, perPage, validOn...)
-	} else {
-		estimates, total, err = h.svc.List(r.Context(), search, statusID, page, perPage, validOn...)
-	}
+	page, perPage := collectionPagination(query)
+	f, err := parseDocumentCollectionFilter("estimate", query)
 	if err != nil {
-		http.Error(w, err.Error(), 500)
+		http.Error(w, "Invalid list filters", 400)
 		return
 	}
-
+	scope, _, err := workReportScope(r, "estimate.view")
+	if err != nil {
+		authorizationError(w, r, err)
+		return
+	}
+	auth, _ := authorization.FromContext(r.Context())
+	report, err := auth.Service.DocumentListPage(r.Context(), auth.Actor, "estimate", f, scope, page, perPage)
+	if err != nil {
+		authorizationError(w, r, err)
+		return
+	}
+	total := report.Total
 	statuses := h.statusesForSelect(r.Context())
-	customers, _ := h.custSvc.ListAll(r.Context())
-	custMap := customerMap(customers)
-
-	rows := make([]templates.EstimateRow, len(estimates))
-	for i, e := range estimates {
-		rows[i] = estimateRow(r.Context(), e, statuses, custMap)
+	rows := make([]templates.EstimateRow, 0, len(report.Rows))
+	for _, e := range report.Rows {
+		rows = append(rows, templates.EstimateRow{ID: e.ID, Title: e.Title, CustomerID: e.CustomerID, Customer: e.Customer, StatusID: e.StatusID, StatusName: e.StatusName, StatusColor: e.StatusColor, CreatedAt: displayDate(r.Context(), e.CreatedAt)})
 	}
 
 	data := templates.EstimateListPageData{
-		Validity:   validity,
+		Scope: string(scope), Sort: report.Filter.Sort,
+		Validity:   report.Filter.Valid,
 		Estimates:  rows,
 		Page:       page,
 		PerPage:    perPage,
 		Total:      total,
 		TotalPages: services.EstimatePaginationTotalPages(total, perPage),
-		Search:     search,
-		StatusID:   statusID,
-		CustomerID: customerID,
+		Search:     report.Filter.Search,
+		StatusID:   report.Filter.StatusID,
+		CustomerID: report.Filter.CustomerID,
 		Statuses:   statusOptions(statuses),
 	}
 

@@ -243,7 +243,7 @@ func TestEncryptedCrossRoleRestoreAndRecovery(t *testing.T) {
 	if _, e = dst.capture(ctx, full, "full schema"); e != nil {
 		t.Fatal(e)
 	}
-	if e = dst.apply(ctx, full, full); e != nil {
+	if e = dst.apply(ctx, full, full, ""); e != nil {
 		t.Fatal(e)
 	}
 }

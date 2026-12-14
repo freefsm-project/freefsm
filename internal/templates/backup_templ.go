@@ -187,14 +187,14 @@ func BackupPage(destination, disabledReason string, emailDisabled bool) templ.Co
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 12, "\" hx-boost=\"false\" hx-history=\"false\"><article><h2>Create encrypted backup</h2><p>The archive password is independent of your account password. It is never retained and cannot be recovered. Store it safely: losing it makes the backup unusable.</p><form id=\"backup-create\" action=\"/settings/backup/create\" method=\"post\"><label>Archive encryption password<input type=\"password\" name=\"archive_password\" autocomplete=\"new-password\" required maxlength=\"1024\"></label> <button>Create backup</button></form></article><article><h2>Upload backup for review</h2><form id=\"backup-upload\" action=\"/settings/backup/upload\" method=\"post\"><label>Encrypted archive (.age)<input type=\"file\" name=\"archive\" accept=\".age\" required></label> <label>Archive password<input type=\"password\" name=\"archive_password\" autocomplete=\"off\" required maxlength=\"1024\"></label> <button>Upload and validate</button></form></article><p id=\"backup-progress\" role=\"status\" aria-live=\"polite\"></p><button id=\"backup-dismiss\" type=\"button\" hidden>Dismiss saved operation status</button><article id=\"backup-review\" hidden><h2>Validated archive</h2><pre id=\"backup-metadata\"></pre><p>Restore completely replaces this destination's users, passwords, settings, business records, financial history and files. All sessions will expire. Log in with a restored account afterward. Outbound email will remain disabled until an administrator explicitly enables it.</p><form id=\"backup-restore\" action=\"/settings/backup/restore\" method=\"post\"><input type=\"hidden\" name=\"operation\"> <input type=\"hidden\" name=\"archive_digest\"> <label>Type the destination name exactly: ")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 12, "\" hx-boost=\"false\" hx-history=\"false\"><article><h2>Create encrypted backup</h2><p>The archive password is independent of your account password. It is never retained and cannot be recovered. Store it safely: losing it makes the backup unusable.</p><form id=\"backup-create\" action=\"/settings/backup/create\" method=\"post\"><label>Archive encryption password<input type=\"password\" name=\"archive_password\" autocomplete=\"new-password\" required maxlength=\"1024\"></label> <button>Create backup</button></form></article><article><h2>Upload backup for review</h2><form id=\"backup-upload\" action=\"/settings/backup/upload\" method=\"post\"><label>Encrypted archive (.age)<input type=\"file\" name=\"archive\" accept=\".age\" required></label> <label>Archive password<input type=\"password\" name=\"archive_password\" autocomplete=\"off\" required maxlength=\"1024\"></label> <button>Upload and validate</button></form></article><p id=\"backup-progress\" role=\"status\" aria-live=\"polite\"></p><button id=\"backup-dismiss\" type=\"button\" hidden>Dismiss saved operation status</button><article id=\"backup-review\" hidden><h2>Validated archive</h2><pre id=\"backup-metadata\"></pre><p>Restore completely replaces this destination's users, passwords, settings, business records, financial history and files. All sessions will expire. Log in with a restored account afterward. Outbound email will remain disabled until an administrator explicitly enables it.</p><p>Database-backed settings, including encrypted SMTP credentials, come from the archive. This host keeps its configuration, database credentials, upload and recovery storage roots, and external encryption keys. Preserve the source credential keys separately and supply them on the destination. The archive password does not replace those keys.</p><form id=\"backup-restore\" action=\"/settings/backup/restore\" method=\"post\"><input type=\"hidden\" name=\"operation\"> <input type=\"hidden\" name=\"archive_digest\"> <label>Type the destination name exactly: ")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
 				var templ_7745c5c3_Var11 string
 				templ_7745c5c3_Var11, templ_7745c5c3_Err = templ.JoinStringErrs(destination)
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/templates/backup.templ`, Line: 56, Col: 61}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/templates/backup.templ`, Line: 57, Col: 61}
 				}
 				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var11))
 				if templ_7745c5c3_Err != nil {
@@ -207,7 +207,7 @@ func BackupPage(destination, disabledReason string, emailDisabled bool) templ.Co
 				var templ_7745c5c3_Var12 string
 				templ_7745c5c3_Var12, templ_7745c5c3_Err = templ.ResolveAttributeValue(csrfToken(ctx))
 				if templ_7745c5c3_Err != nil {
-					return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/templates/backup.templ`, Line: 65, Col: 67}
+					return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/templates/backup.templ`, Line: 66, Col: 67}
 				}
 				_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var12)
 				if templ_7745c5c3_Err != nil {
@@ -265,7 +265,7 @@ func BackupStatusPage(token string) templ.Component {
 		var templ_7745c5c3_Var14 templ.SafeURL
 		templ_7745c5c3_Var14, templ_7745c5c3_Err = templ.JoinURLErrs(templ.URL(staticAsset("/static/css/pico.min.css")))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/templates/backup.templ`, Line: 92, Col: 83}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/templates/backup.templ`, Line: 93, Col: 83}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var14))
 		if templ_7745c5c3_Err != nil {
@@ -278,7 +278,7 @@ func BackupStatusPage(token string) templ.Component {
 		var templ_7745c5c3_Var15 templ.SafeURL
 		templ_7745c5c3_Var15, templ_7745c5c3_Err = templ.JoinURLErrs(templ.URL(staticAsset("/static/css/interaction.css")))
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/templates/backup.templ`, Line: 93, Col: 86}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/templates/backup.templ`, Line: 94, Col: 86}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ.EscapeString(templ_7745c5c3_Var15))
 		if templ_7745c5c3_Err != nil {
@@ -291,7 +291,7 @@ func BackupStatusPage(token string) templ.Component {
 		var templ_7745c5c3_Var16 string
 		templ_7745c5c3_Var16, templ_7745c5c3_Err = templ.ResolveAttributeValue(token)
 		if templ_7745c5c3_Err != nil {
-			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/templates/backup.templ`, Line: 100, Col: 40}
+			return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/templates/backup.templ`, Line: 101, Col: 40}
 		}
 		_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var16)
 		if templ_7745c5c3_Err != nil {

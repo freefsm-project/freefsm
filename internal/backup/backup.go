@@ -62,6 +62,7 @@ type job struct {
 	outcome       ActivityEvent
 	dir           string
 	manifest      manifest
+	dataDigest    string
 	readers       int
 	active        bool
 	lease         *os.File
@@ -245,7 +246,7 @@ func (m *Manager) resolve(ctx context.Context, j journal) error {
 		if e := mVerifyRecovery(dir); e != nil {
 			return e
 		}
-		if e := m.apply(ctx, dir, dir); e != nil {
+		if e := m.apply(ctx, dir, dir, ""); e != nil {
 			return e
 		}
 		if e := m.replaceFiles(filepath.Join(dir, "uploads")); e != nil {
@@ -609,10 +610,6 @@ func (m *Manager) startBackupFor(actor ActivityActor, source, password, action s
 func (m *Manager) capture(ctx context.Context, dir, source string) (manifest, error) {
 	man := manifest{Format: 1, Source: source, BuildKind: m.cfg.BuildKind, Version: m.cfg.Version, Commit: m.cfg.Commit, Captured: time.Now().UTC()}
 	var e error
-	man.ProviderCredentials, e = m.providerCredentials(ctx)
-	if e != nil {
-		return man, e
-	}
 	man.Paths, e = m.mappings(ctx)
 	if e != nil {
 		return man, e
@@ -624,6 +621,13 @@ func (m *Manager) capture(ctx context.Context, dir, source string) (manifest, er
 	if e != nil {
 		return man, e
 	}
+	// Derive the optional credential inventory from exactly the snapshot
+	// being archived, not a second query against the live settings table.
+	review := payloadReview{capture: true}
+	if e = readData(ctx, nil, filepath.Join(dir, "data.sql"), &review, nil); e != nil {
+		return man, e
+	}
+	man.ProviderCredentials = review.credentials
 	if e = copyTree(filepath.Join(dir, "uploads"), m.cfg.UploadDir); e != nil {
 		return man, e
 	}
@@ -711,9 +715,6 @@ func (m *Manager) stageUploadFor(ctx context.Context, actor ActivityActor, r io.
 		if e != nil {
 			return e
 		}
-		if e = verifyProviderKeys(man.ProviderCredentials); e != nil {
-			return e
-		}
 		if man.BuildKind == BuildRelease && m.cfg.BuildKind == BuildRelease && (man.Version != m.cfg.Version || man.Commit != m.cfg.Commit) {
 			return engineFailure(FailureReleaseMismatch, "release mismatch")
 		}
@@ -735,7 +736,8 @@ func (m *Manager) stageUploadFor(ctx context.Context, actor ActivityActor, r io.
 		if e = os.RemoveAll(trusted); e != nil {
 			return e
 		}
-		if e = validateReferences(ctx, j.dir, man); e != nil {
+		dataDigest, e := validatePayload(ctx, j.dir, &man, nil)
+		if e != nil {
 			return e
 		}
 		if e = m.validateStructure(ctx, j.dir); e != nil {
@@ -747,6 +749,7 @@ func (m *Manager) stageUploadFor(ctx context.Context, actor ActivityActor, r io.
 		}
 		m.mu.Lock()
 		j.manifest = man
+		j.dataDigest = dataDigest
 		j.SourceName = man.Source
 		j.BuildKind = man.BuildKind
 		j.Version = man.Version
@@ -853,9 +856,6 @@ func (m *Manager) restore(ctx context.Context, j *job) error {
 			return engineFailure(FailureArchiveIntegrity, "staged archive changed")
 		}
 		m.phase(j, "recovery-copy")
-		if e = verifyProviderKeys(j.manifest.ProviderCredentials); e != nil {
-			return e
-		}
 		if e := privateDir(dir); e != nil {
 			return e
 		}
@@ -886,6 +886,9 @@ func (m *Manager) restore(ctx context.Context, j *job) error {
 		if e = space(m.cfg.UploadDir, size); e != nil {
 			return e
 		}
+		if e = j.verifyStagedData(ctx); e != nil {
+			return e
+		}
 		state.Phase = "replacing"
 		if e = m.writeJournal(state); e != nil {
 			return e
@@ -894,19 +897,18 @@ func (m *Manager) restore(ctx context.Context, j *job) error {
 			return e
 		}
 		m.phase(j, "replacing-database")
-		if e = m.apply(ctx, dir, j.dir); e != nil {
+		if e = m.apply(ctx, dir, j.dir, j.dataDigest); e != nil {
 			return e
 		}
 		m.phase(j, "replacing-files")
 		if e = m.replaceFiles(filepath.Join(j.dir, "uploads")); e != nil {
 			return e
 		}
-		m.phase(j, "protecting-instance")
-		storedCredentials, e := m.providerCredentials(ctx)
-		if e != nil {
+		if e = j.verifyFilesAt(m.cfg.UploadDir); e != nil {
 			return e
 		}
-		if e = verifyProviderKeys(storedCredentials); e != nil {
+		m.phase(j, "protecting-instance")
+		if e = m.verifyRestoredCredentials(ctx, j); e != nil {
 			return e
 		}
 		if e = m.protect(ctx, j.manifest.Paths); e != nil {

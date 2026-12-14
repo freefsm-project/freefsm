@@ -2,6 +2,7 @@ package backup
 
 import (
 	"archive/tar"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -27,9 +28,18 @@ type payload struct {
 	SHA256 string
 }
 type pathMapping struct{ Original, Relative string }
+type credentialInventory []string
+
+func (c *credentialInventory) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return engineFailure(FailureArchiveFormat, "credential inventory must be an array")
+	}
+	return json.Unmarshal(data, (*[]string)(c))
+}
+
 type manifest struct {
-	ProviderCredentials             []string  `json:"provider_credentials,omitempty"`
-	BuildKind                       BuildKind `json:",omitempty"`
+	ProviderCredentials             credentialInventory `json:"provider_credentials,omitempty"`
+	BuildKind                       BuildKind           `json:",omitempty"`
 	Format                          int
 	Source, Version, Commit, Schema string
 	Captured                        time.Time
@@ -251,6 +261,15 @@ func seal(dir, password string, m manifest) error {
 	if e != nil {
 		return e
 	}
+	// Other manifest fields consume the same budget. The optional inventory
+	// must not make an otherwise representable database/file backup fail.
+	if len(b) > maxManifest && m.ProviderCredentials != nil {
+		m.ProviderCredentials = nil
+		b, e = json.Marshal(m)
+		if e != nil {
+			return e
+		}
+	}
 	if len(b) > maxManifest {
 		return engineFailure(FailureResourceLimit, "manifest too large")
 	}
@@ -399,4 +418,40 @@ func digestFile(p string) (string, error) {
 	h := sha256.New()
 	_, e = io.Copy(h, f)
 	return fmt.Sprintf("%x", h.Sum(nil)), e
+}
+
+// apply uses the rendered COPY stream and replaceFiles uses the extracted
+// uploads. Check those bytes, including added/removed files, under maintenance.
+func (j *job) verifyStagedData(ctx context.Context) error {
+	digest, err := validatePayload(ctx, j.dir, &j.manifest, nil)
+	if err != nil {
+		return err
+	}
+	if digest != j.dataDigest {
+		return engineFailure(FailureArchiveIntegrity, "staged database data changed after review")
+	}
+	return j.verifyFilesAt(filepath.Join(j.dir, "uploads"))
+}
+
+func (j *job) verifyFilesAt(root string) error {
+	files, err := inventory(root)
+	if err != nil {
+		return err
+	}
+	expected := make(map[string]payload, len(j.manifest.Payloads))
+	for _, item := range j.manifest.Payloads {
+		if item.Name != "database.dump" {
+			expected[item.Name] = item
+		}
+	}
+	if len(files) != len(expected) {
+		return engineFailure(FailureArchiveIntegrity, "staged file inventory changed after review")
+	}
+	for _, item := range files {
+		item.Name = "uploads/" + item.Name
+		if expected[item.Name] != item {
+			return engineFailure(FailureArchiveIntegrity, "staged file changed after review")
+		}
+	}
+	return nil
 }

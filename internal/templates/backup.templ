@@ -50,6 +50,7 @@ templ BackupPage(destination, disabledReason string, emailDisabled bool) {
 					<h2>Validated archive</h2>
 					<pre id="backup-metadata"></pre>
 					<p>Restore completely replaces this destination's users, passwords, settings, business records, financial history and files. All sessions will expire. Log in with a restored account afterward. Outbound email will remain disabled until an administrator explicitly enables it.</p>
+					<p>Database-backed settings, including encrypted SMTP credentials, come from the archive. This host keeps its configuration, database credentials, upload and recovery storage roots, and external encryption keys. Preserve the source credential keys separately and supply them on the destination. The archive password does not replace those keys.</p>
 					<form id="backup-restore" action="/settings/backup/restore" method="post">
 						<input type="hidden" name="operation"/>
 						<input type="hidden" name="archive_digest"/>

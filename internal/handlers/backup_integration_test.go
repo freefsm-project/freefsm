@@ -21,6 +21,7 @@ import (
 	apiv1 "github.com/freefsm-project/freefsm/internal/api/v1"
 	"github.com/freefsm-project/freefsm/internal/backup"
 	"github.com/freefsm-project/freefsm/internal/config"
+	"github.com/freefsm-project/freefsm/internal/credentials"
 	"github.com/freefsm-project/freefsm/internal/database"
 	"github.com/freefsm-project/freefsm/internal/ent"
 	"github.com/freefsm-project/freefsm/internal/instancecontrol"
@@ -44,6 +45,25 @@ func TestBackupHTTPRoundTrip(t *testing.T) {
 
 func TestBackupInitialResponseLossReconcilesRealEngineHTTP(t *testing.T) {
 	backupHTTPRoundTrip(t, "guarded-initiation")
+}
+
+// Source archives retain a password encrypted with a previous key. The
+// destination retains its own active key and a separately supplied source key.
+const sourceBackupKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+const destinationBackupKey = "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+
+func backupSMTPFixture(t *testing.T, instance int) string {
+	t.Helper()
+	key := sourceBackupKey
+	if instance != 0 {
+		key = destinationBackupKey
+	}
+	t.Setenv("FREEFSM_CREDENTIAL_KEYS", key)
+	value, err := credentials.Seal(fmt.Sprintf("smtp-%d", instance))
+	if err != nil {
+		t.Fatal("could not encrypt backup fixture")
+	}
+	return value
 }
 
 func backupHTTPRoundTrip(t *testing.T, scenario string) {
@@ -149,7 +169,7 @@ func backupHTTPRoundTrip(t *testing.T, scenario string) {
 			t.Fatal(err)
 		}
 		settings := f.client.CompanySettings.Query().FirstX(ctx)
-		f.client.CompanySettings.UpdateOne(settings).SetCompanyID(company).SetBusinessName(fmt.Sprintf("Instance %d", i)).SetSMTPPassword(fmt.Sprintf("smtp-%d", i)).SetInvoiceLogoPath(logo).SaveX(ctx)
+		f.client.CompanySettings.UpdateOne(settings).SetCompanyID(company).SetBusinessName(fmt.Sprintf("Instance %d", i)).SetSMTPPassword(backupSMTPFixture(t, i)).SetInvoiceLogoPath(logo).SaveX(ctx)
 		f.sessions = services.NewSessionService(db.Pool)
 		f.web, err = f.sessions.Create(ctx, actor.ID)
 		if err != nil {
@@ -179,6 +199,7 @@ func backupHTTPRoundTrip(t *testing.T, scenario string) {
 		f.csrf = html.UnescapeString(match[1])
 		instances = append(instances, f)
 	}
+	t.Setenv("FREEFSM_CREDENTIAL_KEYS", destinationBackupKey+","+sourceBackupKey)
 	if scenario == "guarded-initiation-browser" {
 		runBackupInitiationBrowser(t, instances[0].router, instances[0].web)
 		return
@@ -420,8 +441,9 @@ func backupHTTPRoundTrip(t *testing.T, scenario string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settings.BusinessName != "Instance 0" || settings.SMTPPassword != "smtp-0" || settings.InvoiceLogoPath != filepath.Join(dst.uploads, "logo.png") {
-		t.Fatalf("restored settings: %+v", settings)
+	password, err := credentials.Open(settings.SMTPPassword)
+	if err != nil || password != "smtp-0" || settings.BusinessName != "Instance 0" || settings.InvoiceLogoPath != filepath.Join(dst.uploads, "logo.png") {
+		t.Fatal("restored settings, credential or relocated logo did not match")
 	}
 	content, err := os.ReadFile(settings.InvoiceLogoPath)
 	if err != nil || string(content) != "source-bytes-0" {
