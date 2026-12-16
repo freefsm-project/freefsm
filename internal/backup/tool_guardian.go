@@ -10,15 +10,18 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // A separate process owns exactly one tool tree; wait4(-1) here cannot
 // consume the exit status of any other application subprocess. No installed
 // helper, new PATH rule, or operator-facing command is required.
-const toolGuardian = "freefsm-internal-postgres-tool-guardian"
+const toolGuardian = "--freefsm-internal-postgres-tool-guardian-v1"
+const guardianHello = "freefsm-guardian:1\n"
 
 func init() {
-	if os.Args[0] == toolGuardian {
+	if len(os.Args) > 1 && os.Args[1] == toolGuardian {
 		os.Exit(guardTool())
 	}
 }
@@ -45,7 +48,13 @@ func (m *Manager) runTool(ctx context.Context, cmd *exec.Cmd) error {
 	}
 	defer lifetime.Close()
 	defer owner.Close()
-	cmd.Args = append([]string{toolGuardian, cmd.Path}, cmd.Args...)
+	// FreeBSD may substitute the executable path for a longer argv[0].
+	// Only the first argument selects the protocol. Keep the target's path
+	// separate from its original argv, as exec.Cmd does.
+	if _, err := owner.WriteString(guardianHello); err != nil {
+		return err
+	}
+	cmd.Args = append([]string{executable, toolGuardian, cmd.Path}, cmd.Args...)
 	cmd.Path = executable
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.ExtraFiles = []*os.File{lifetime, lease}
@@ -53,8 +62,44 @@ func (m *Manager) runTool(ctx context.Context, cmd *exec.Cmd) error {
 	return cmd.Run()
 }
 
+func validGuardianDescriptors() bool {
+	var lifetime, lease unix.Stat_t
+	if unix.Fstat(3, &lifetime) != nil || lifetime.Mode&unix.S_IFMT != unix.S_IFIFO ||
+		unix.Fstat(4, &lease) != nil || lease.Mode&unix.S_IFMT != unix.S_IFREG {
+		return false
+	}
+	flags, err := unix.FcntlInt(4, unix.F_GETFL, 0)
+	if err != nil || flags&unix.O_ACCMODE != unix.O_RDWR {
+		return false
+	}
+	// The owner writes the entire greeting before exec. A stray invocation,
+	// including one with unrelated open descriptors, must not wait for input
+	// or start a child. Status flags belong to the shared open file
+	// description: restore O_NONBLOCK only if this probe changed it.
+	lifetimeFlags, err := unix.FcntlInt(3, unix.F_GETFL, 0)
+	if err != nil {
+		return false
+	}
+	wasBlocking := lifetimeFlags&unix.O_NONBLOCK == 0
+	if wasBlocking && unix.SetNonblock(3, true) != nil {
+		return false
+	}
+	var message [len(guardianHello) + 1]byte
+	var n int
+	for {
+		n, err = unix.Read(3, message[:])
+		if !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
+	if wasBlocking && unix.SetNonblock(3, false) != nil {
+		return false
+	}
+	return err == nil && n == len(guardianHello) && string(message[:n]) == guardianHello
+}
+
 func guardTool() int {
-	if len(os.Args) < 3 || acquireReaper() != nil {
+	if len(os.Args) < 4 || os.Args[2] == "" || os.Args[3] == "" || !validGuardianDescriptors() || acquireReaper() != nil {
 		return 125
 	}
 	// Never inherit SIG_IGN/automatic reaping for SIGCHLD: the direct child
@@ -72,7 +117,7 @@ func guardTool() int {
 	// not depend on inheriting a particular descriptor to receive a kill.
 	syscall.CloseOnExec(3)
 	syscall.CloseOnExec(4)
-	child := &exec.Cmd{Path: os.Args[1], Args: os.Args[2:],
+	child := &exec.Cmd{Path: os.Args[2], Args: os.Args[3:],
 		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 		SysProcAttr: &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}, ExtraFiles: []*os.File{lease}}
 	if err := child.Start(); err != nil {

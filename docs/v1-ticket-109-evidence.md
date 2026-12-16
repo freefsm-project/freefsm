@@ -1,6 +1,6 @@
 # #109 — direct upgrades, rollback and bounded shutdown
 
-**Candidate A passed the corrected host suite. On both Debian and FreeBSD, 10 of 23 historical tags completed direct migration in both modes; 13 refused pending workflow review.** Both PostgreSQL 16.16 guests verified RC1 rollback and measured foreground shutdown controls. Loaded shutdown under the native service managers remains unverified. [Issue #109](https://github.com/freefsm-project/freefsm/issues/109) covers OPS-03, OPS-04, BAK-03, AUTH-05 and TEST-05 of [#18](https://github.com/freefsm-project/freefsm/issues/18).
+**Candidate A passed the corrected host suite. All 23 historical tags have direct explicit-migration and startup completions on the host and on each native target, Debian and FreeBSD.** The native total includes two partially populated sources per OS and 13 tags that originally refused without a reviewed workflow mapping. Both PostgreSQL 16.16 guests verified RC1 rollback and measured foreground shutdown controls. Loaded shutdown under the native service managers remains unverified. [Issue #109](https://github.com/freefsm-project/freefsm/issues/109) covers OPS-03, OPS-04, BAK-03, AUTH-05 and TEST-05 of [#18](https://github.com/freefsm-project/freefsm/issues/18).
 
 ## Candidate identity
 
@@ -22,7 +22,18 @@ All 23 pre-v1 tags were built from their peeled commits for both OS targets. On 
 |---|---|
 | Initial 39 fixtures, including demos, partials and untagged predecessors | 11 completed explicit `-migrate` and ordinary startup; 28 refused both (27 Asset association review, one workflow review). Refusals preserved all captured public rows, sequences and durable files. Both modes were compared independently with each quiescent source. Named projections do not imply equality of every raw row between independently initialized lanes. |
 | Additional 17 paired controls, separate from the 39 | Each target tag initialized a curated predecessor, then authenticated and uploaded under the old product. Separate clones went **directly** from that installed tag to A. v0.5.5, v0.5.6, v0.5.7 and v0.6.0 completed both modes and reruns with stable same-lane captures. Together with the six previous-installed controls (v0.5.0–v0.5.4 and v0.7.0), this gives **10 distinct positive tags**. A positive control does not erase a refusal or a seed failure on a different installation of the same tag. |
-| Remaining 13 tags | Both modes refused **before migration 044**. No HTTP response or change in public row/sequence hashes or durable files was observed. The unmodified exports contain **19 workflow definitions** for v0.1.0 and v0.2.0; **20** for v0.3.0–v0.4.3 (including Invoiced). Explicit user review of each source snapshot is pending. **No mappings were applied.** |
+| Original pre-044 controls (13 tags) | Both modes refused **before migration 044** with no mapping supplied. No HTTP response or change in public row/sequence hashes or durable files was observed. The unmodified exports contain **19 workflow definitions** for v0.1.0 and v0.2.0; **20** for v0.3.0–v0.4.3 (including Invoiced). |
+| Approved pre-044 host replay (same 13 tags, fresh paired clones) | Approval bound each workflow-category decision to its exact fixture snapshot and status ID. Each fresh export matched before the mapping was applied. **All 52 product invocations exited 0:** first run and rerun of explicit migration and ordinary startup on each tag. Together with the earlier ten tags, this gives **23/23 host controls**. |
+
+**Independent host adjudication** (`reviewed-044/host-adjudication.md`): across 26 lanes, all **104 active record references** retained their original status ID and reviewed category: one Job (`1 → job:new`), Project (`15 → project:new`), Estimate (`11 → estimate:draft`) and Invoice (`6 → invoice:draft`) per lane. No record referenced a removed duplicate, so duplicate-status redirection has no positive witness. Named business and file projections matched, including both durable files per source; captured history was empty. Each source had one positive-value Invoice and no inline payments. Each destination remained `unpaid` with zero payments and allocations; these fixtures do not exercise payment-derived status or nonzero settlement.
+
+| Comparison | Independent host result |
+|---|---|
+| Source to first migrated capture | **26/26 strict comparisons exited 1** at the final requirement for independently reviewed legacy-role mappings and decision probes. The independent host authorization check found both memberships unassigned, only the original legacy Administrator eligible to approve transition, 189 protected Administrator grants and zero nonprotected grants. Workflow approval did not authorize a role cutover; no authenticated post-cutover decision was tested. |
+| First run to rerun, same lane | **26/26 strict comparisons exited 0**; all capture files, including public rows and sequences, matched exactly. |
+| Explicit to startup, same source | **13/13 named projection comparisons exited 0**. All 13 full snapshots differed, with differences in 17 table row-hash sets per pair. Full cross-mode equivalence is not established. |
+
+**Reviewed handoff pins (SHA-256):** producer `reviewed-044/candidate-A-host-index.json` `72d9c6be896253e1f8c63eec83b90f5c92281e494d7d412d7f9311543de80ceb`; both-OS transfer manifest `b444ade49c87bc8d33d041e313878ec5cc3b41459b0109c6d2daa63f9c18d6a7`; bundle `79fd516f2bbed08eb97f64a3147b27ef90c0c9a9b81b4ec5bb854b3af3131c06`. The manifest pins the inputs per tag. It packages the approved **host-originated** fixtures. The separate native receipts below bind the guest snapshots to the reviewed definitions and record references.
 
 Independent authorization review covered all 11 initial completions and the four additional positives. Eight initial pre-055 sources preserved the two identities with memberships unassigned; only the actual legacy Administrator could approve transition. The 189 protected grants matched an independent scope oracle; no nonprotected grants or reviewed activation were invented. Initial source comparators correctly retained their nonzero exits for missing reviewed decisions. Four paired positives separately matched the same pending-state oracle. Both untagged 075 histories preserved the 189 protected grants and the expected prerequisite changes; the PDF/Delivery fixture retained all 194 existing nonprotected grant tuples. Role audit identities can be generated independently across lanes; within each lane they survived rerun.
 
@@ -32,9 +43,9 @@ The private 39-fixture index SHA-256 is `ca0e319a25b022d8e2e716af9a1152eef3be500
 
 ### Native direct upgrades and independent comparison (AC 1–4, 10)
 
-On **each** target, v0.1.0–v0.4.3 (13 tags) refused before migration 044 in explicit and startup modes; no mappings were applied. The ten tags v0.5.0–v0.7.0 completed in both modes, including **two partially populated sources per OS** (v0.5.0 and v0.5.1). The retained sanitized `audit-projections/native-lanes.json` covers all 92 lanes (23 tags × 2 OSes × 2 modes); SHA-256 `9e0c2b8e5a80f1fe6fa137320c06eff881ca5c7a9e5d38a8ea62eac3c2a5889d`.
+In the original unmapped trials on **each** target, v0.1.0–v0.4.3 (13 tags) refused before migration 044 in explicit and startup modes; no mappings were applied. The ten tags v0.5.0–v0.7.0 completed in both modes, including **two partially populated sources per OS** (v0.5.0 and v0.5.1). The retained sanitized `audit-projections/native-lanes.json` covers all 92 lanes (23 tags × 2 OSes × 2 modes); SHA-256 `9e0c2b8e5a80f1fe6fa137320c06eff881ca5c7a9e5d38a8ea62eac3c2a5889d`.
 
-Independent comparison matched the named projections on all **40 completed lanes**, with stable first-to-repeat captures. Each preserved the two original identities in pending, unassigned memberships and the expected 189 protected grant/scope tuples. The original source comparisons exited 1; the same-generation rerun comparisons exited 0. For **all 20 completed explicit/startup pairs**, the aggregate digest differed across the same **15 tables**, with equal row counts and identical sequences. The sources had no captured history rows and only one settlement-projection record per lane. These controls do not establish whole-database equality, preservation of populated history or full settlement behavior, or an authenticated post-cutover authorization decision.
+Independent comparison of the original ten positive tags matched the named projections on all **40 completed lanes**, with stable first-to-repeat captures. Each preserved the two original identities in pending, unassigned memberships and the expected 189 protected grant/scope tuples. The original source comparisons exited 1; the same-generation rerun comparisons exited 0. For **all 20 completed explicit/startup pairs**, the aggregate digest differed across the same **15 tables**, with equal row counts and identical sequences. The sources had no captured history rows and only one settlement-projection record per lane. These controls do not establish whole-database equality, preservation of populated history or full settlement behavior, or an authenticated post-cutover authorization decision.
 
 **Final native custodian disposition.** On read-only FreeBSD copies of v0.5.0 and v0.5.5, the custodian reproduced both original mode digests and found differences in **19 of 164 columns** examined in the affected tables for each pair. The other **18 OS/tag pairs have no qualified column receipt**. The relational checks below supplement the original comparisons; their outcomes do not replace the raw differences.
 
@@ -46,6 +57,12 @@ Independent comparison matched the named projections on all **40 completed lanes
 Both fixtures had empty `job_assignments` populations; both destinations also had empty `job_notes_reviews`. Generated `job_notes_history` primary keys did not match (one exclusive to each mode); the comparison aligned notes by their original source Job. Neither empty populations nor that alignment prove raw key equality. Original receipts and guard events remain in `audit-projections/`, including `column-ledger.json` and `custodian-disposition.json`.
 
 **Debian v0.5.5 authorization verifier:** the original checker returned `[1, 1]` (first run, repeat) in **both** explicit and startup modes. Each invocation stopped with `FileNotFoundError` at line 12 of `legacy-auth.py`, before it could deliver a grant verdict. Those four failed checks remain recorded separately from the independent comparison of retained identities and grants.
+
+**Approved native pre-044 replay:** all 26 OS/tag trials (13 tags on each OS) completed without a resource-guard event. Both lanes in every trial were bound to their original refusal snapshots: the driver verified eight source-capture hashes per lane and matched the fresh guest workflow definitions and references to the approved fixture. All **52 first runs and 52 reruns exited 0**. Strict within-lane rerun comparisons exited 0 with stable public-row and sequence captures. All **26 named cross-mode comparisons**, including access, matched; the full aggregates differed in every pair. With the earlier ten tags, **23/23 completed in both modes on each OS**, retaining the v0.5.0/v0.5.1 partial-source limitation and the original refusal receipts.
+
+**Authorization evidence for this replay:** the native receipts record **52 strict source comparisons with exit 1**, without a diagnostic establishing why. The exact legacy-role diagnostic and the independently verified membership, approver and grant counts above come from the **host** adjudication. The native driver compared access between modes but did not run an independent authorization oracle or authenticate either actor; startup observed the login form only. The fixture approvals cover workflow categories, not role mappings or post-cutover decisions.
+
+Native receipt `approved-workflow/native-results.json` SHA-256 `adb98ba202cb296276668c7d07589e497070270b3077f96d188bff53f999bb7e`; `approved-workflow/host-producer-handoff.json` SHA-256 `b9d89cd0a3052ef48eca1a7533d00650a9689ab258931ea1de1b3b1ba8a34689`.
 
 ## AC 5: #109 whole-instance rollback
 
@@ -67,13 +84,15 @@ RC1 encrypted archive SHA-256 `5ab1aec4b49ab410e0fb4e6c3938134606a0c1301f304a810
 
 The earlier Debian deadline attempt and FreeBSD deadline attempts failed. These measurements do not establish manager outcomes or shutdown behavior under simultaneous request, upload, Delivery and background-job load.
 
-**Loaded restore and closeout:** the native loaded-restore attempt did not establish the required interruption barrier. It provides no qualified recovery-first result. No native process remained at final custodian closeout. Still open are the 13 workflow reviews, the remaining column comparisons, authenticated post-cutover decisions, loaded manager/child shutdown and restart reconciliation, and recovery after a verified destructive interruption. The fixture-only approval above does not close these gates.
+**Debian destructive restore (AC 8):** `linux-restore-kill-20261214T203015` witnessed SIGKILL during destructive restore. An initial recovery trial exited 1. On a fresh copy, `linux-recover-20261214T205601` recovered the destination: the file read through an authenticated request and its database record both matched the independent recovery copy. A second startup was stable and exited 0. While the journal was present, **0 of 908 sampled listener probes connected**. This is sampled listener evidence; worker activity was not witnessed.
+
+**Loaded shutdown (AC 6–7):** Debian clean and forced trials (`linux-clean-20261214T205906`, `linux-kill-20261214T210347`) witnessed an upload only. Neither established simultaneous request, upload, Delivery and background-job barriers; both drivers exited 1. FreeBSD reported a tool unavailable; the dispatch failure is described below. The earlier trials that missed the restore barrier or received HTTP 400 for an invalid `text/plain` fixture remain failures. No native process remained at the earlier custodian closeout.
 
 | AC | Host observation | Required native observation still missing |
 |---|---|---|
 | 6 | [Stop contract](../deploy/README.md#stopping-the-service): 30 s from first signal to exit, 35 s manager allowance. Admission, stalled uploads, worker claims, startup/migration signals and stalled diagnostic writers exercised. The unmodified stalled-writer baseline did not finish as intended. | Combined HTTP/upload, SMTP Delivery and background work under systemd and rc.d, with measured signal-to-exit timings. |
 | 7 | Clean exit 0, exhaustion 124 and forced SIGINT/SIGTERM 130/143 distinguished; file commit boundary and PostgreSQL-tool descendants exercised. | Manager vs process outcomes, durable acknowledgments and post-restart reconciliation under load. |
-| 8 | Interrupted restore, repeated rollback, unsupported-build recovery before migration and fencing of stale tool descendants exercised. | Native destructive interruption and coherent DB/files after supported and unsupported restart. |
+| 8 | Interrupted restore, repeated rollback, unsupported-build recovery before migration and fencing of stale tool descendants exercised. | FreeBSD destructive interruption and recovery were later witnessed on the revised build only (below). Native unsupported-build recovery and worker ordering remain unverified. |
 | 9 | File publication rechecked authority at commit; injected audit failure rolled the mutation back. | Native authenticated denial, concurrency and immutable audit observations. |
 
 ## AC 11: unchanged host gate, including failed first run
@@ -109,6 +128,59 @@ make lint
 | Terminal summary | `04a0edc0610412a9e2515b6a20cd161a1f0d0c1ae2063279ce7520450b6f0046` | `0fcaba9dd3683a864de1614b8d37bcf74e5d147ea96074793eed682f12774005` |
 
 **Earlier native preflight:** the first candidate-A window verified frozen hashes but exited 2 before boot: load1/load5 exceeded the authorized threshold of 8 on the 20-CPU host. Its closeout found no residual guest process or sockets. The later guest results above supersede that window's no-boot status; the earlier failed attempts remain recorded.
+
+## FreeBSD guardian dispatch: frozen A diagnosis and separate fix build
+
+On FreeBSD 14.5, A selected its PostgreSQL tool guardian using a 39-byte `argv[0]`. During self-exec Go 1.26.11 substitutes the executable path when it is shorter than the requested `argv[0]`; `/usr/local/bin/freefsm` is 22 bytes. A consequently missed guardian dispatch and backup preflight reported `pg_dump` exit 1. With byte-identical A binaries, backup failed at a **38-byte** executable path and completed at **39 bytes**. Direct `pg_dump` worked at both lengths. The `Manager.runTool` control likewise missed dispatch at 38 (test sentinel exit 96) and passed at 39. Receipts: `freebsd-guardian-20261214T212042` and `freebsd-boundary-20261214T212655`. The longer-path control does not qualify the installed path.
+
+The separate development build uses an explicit first argument to select the guardian, verifies its inherited descriptors, and preserves the PostgreSQL tool's original argument vector. Identity: base `b334caf1597187a91c8f46186f25152cd778de59` plus the three-file `internal/backup` patch; the evidence report is excluded.
+
+| Fix artifact | SHA-256 |
+|---|---|
+| Source archive | `2d9ccb8f079591a4a50482dbea17838e202809bb87524e76d31a0111a1f85bff` |
+| Scoped patch | `3c7bd268ff1dff7a6841e7aac885a57dea488f7472a49ef2cd29a2f8307e04fe` |
+| Linux amd64 binary | `8f3e68f242ac6480181e019865117137b2a4519eab2a9500eca178d9b91c923a` |
+| FreeBSD amd64 binary | `7f249cae14e4d0e91c60d9bfa453a31458d765084c30ea171fd5fb60d3a6ab44` |
+| FreeBSD regression test binary | `f2553bf9a5090a352f69c2a12f7bfde9939f19fbcd2edd9f0373173bcc7356ba` |
+
+**Fix evidence:** the packaged Linux executable at a 16-byte path returned 0 for real PostgreSQL 18.6 `pg_dump` and `pg_restore` version checks and ordinary help. Dispatch and forced-owner tests passed three race-enabled repetitions; `run.FrkTiW` and `run.B7uhqB` passed focused host integration tests. `make lint` and FreeBSD-targeted `go vet ./internal/backup` passed. These results and the cross-build are host evidence. Installed-path FreeBSD product and regression receipts for the fix must be evaluated separately from A.
+
+**Changing-worktree full gate:** `corrected-full.mbmW7b` (driver `guardian-fix-gate.ROiRdu`) launched against the first fix archive, but the guardian implementation and dispatch test changed during execution. Wrapper exit **2**: roots 2,002 passed / 1 failed / 10 skipped; subtests 5,423 passed / 0 failed / 0 skipped; packages 20 passed / 1 failed / 49 had no test files. The failed root was `internal/handlers.TestVocabularyPersistedBrowser`. Terminal summary SHA-256 `64d9051052c784397ec39cf1ce834e3d8a5523c57373dae14b44d10d42cfa4cf`. These counts are mixed-source evidence, not a qualification of either guardian build.
+
+### Revised guardian build: pipe flags
+
+On malformed dispatch, the first fix could clear an already-set nonblocking flag on the parent's pipe. The revised build preserves that flag and restores blocking mode only when it changed the descriptor itself. The handoff records three successful focused race repetitions, 12 packaged Linux short-path cases, `make lint`, and FreeBSD-targeted `go vet`. Its base is again `b334caf1597187a91c8f46186f25152cd778de59`.
+
+| Revised artifact | SHA-256 |
+|---|---|
+| Source archive | `313c25c7701e774de2405cac69a3fe5bcde8cd737b91d85136f12681ef0ffc11` |
+| Scoped patch | `a15eff44e4ce0ee2963255ab71d63f931c61015c683169169fd811c2729a21eb` |
+| Linux amd64 binary | `5c01661bceddab266bb5c5d569f78c1fe3e25f1a05bd90ce9211a37303f4a153` |
+| FreeBSD amd64 binary | `5f62b3afc15640c9df06b021e90f5e0d71e57296cc68de091bcc1120d40d1ffa` |
+| FreeBSD regression test binary | `16f840c78eb3f5b2c9adc774037778865f54d9338f038bf84827b10d2c2c0c98` |
+
+**Revised build on native FreeBSD (AC 6–8):** `revised-pipe-flags/verified-results.json` (SHA-256 `fa31da12e075e56b2e967bb2ad34d3b71709224a5715861364cd9848f009919a`) binds all six runs to the revised binary above. None of these results applies retroactively to A or the first guardian fix.
+
+| Trial | Observed result |
+|---|---|
+| Installed backup and guardian regression | At `/usr/local/bin/freefsm` under the service identity, the real product backup completed and downloaded **825,718 bytes** (SHA-256 `f312df5c3ac6b9b6cc80c2055d372a92fd5c643ea32d585b7801f5dd73f4e738`). Separately, the guardian regression exited 0 with **no skips**, including both PostgreSQL clients at the short path and rejection with blocking and nonblocking pipes. |
+| Destructive restore and recovery | At the destructive barrier the child terminated by SIGKILL (signal 9) within **67.1 ms**. Recovery restored the destination file and its database record; the second startup was stable. Of **678 listener samples**, none connected while the recovery journal was present; 52 connected after it was absent. Sampling does not establish worker ordering. |
+| Earlier manager, loaded clean and forced stop | All three guest drivers exited **1** although their runners closed out with exit 0. Clean and forced trials recorded only the prelaunch barrier. These trials did not establish the manager child's outcome or simultaneous load. |
+
+**Revised load fixture (AC 6–7), same pipe-flags binaries.** The six trials in `revised-loaded-barriers/receipts.json` (SHA-256 `2c98fec6e649e31fdf783688385324689be7e26d7aa08c6ac7df550381668614`) ran serially with no guard events and verified closeout. `identities.json` (`0075617ca748f60e098ba7cf55927092b4164436890210c24438e24bd4734afe`) binds each OS-specific service, transfer and pins manifest to overlay `1a5f449968582f689e9f3c740a0bc899cabd472f1a7c4bfac0feeff34c81a553`. The foreground checker (`8ece0917daffb07d07e814166e999ad022b23b42e076364e7d17d59da82e2b01`) was rerun on the four retained archives against their pinned service hashes.
+
+| Native target | Foreground clean, four loads | Foreground SIGKILL, four loads | Separate **upload-only** manager stop |
+|---|---|---|---|
+| Debian 13 | Child exit 0 ≤1.207 s; intake refusal sampled before reap. | Signal 9 ≤26.608 ms; intake refusal sampled **after** reap. | Child exit 0 ≤1.219 s; manager returned 0 in 1.336 s. |
+| FreeBSD 14.5 | Child exit 0 ≤1.144 s; intake refusal sampled before reap. | Retry: signal 9 ≤98.502 ms; intake refusal sampled before reap. Original trial: HTTP 400 before admission, no death or restart witness; driver and checker exited 1. | Child exit 0 ≤1.403 s; **supervisor exited 1**; manager returned 0 in 1.429 s. |
+
+**Four-load foreground clean and SIGKILL now pass on both OSes for the revised build.** The FreeBSD retry `freebsd-kill-20261214T223500` used service SHA-256 `5f62b3afc15640c9df06b021e90f5e0d71e57296cc68de091bcc1120d40d1ffa`. Its driver and offline checker exited 0, no guard event occurred, and closeout completed (`freebsd-kill-text-retry/receipts.json`, SHA-256 `ec6ff5da83db1f3a7319d68a0410ff86a2a37b54b77b172d2045f6b2b73008d1`). The original trial's upload bytes and HTTP 400 response body were not retained, so its exact rejection reason is unknown. A separate control rejected MZ-prefixed base64 and accepted same-size deterministic text; it does not diagnose the original payload.
+
+All four passing foreground trials witnessed a blocked Customer write, an in-progress upload, SMTP DATA without final acceptance, and a running export. The checks established client release after stop, fresh intake refusal, no partial export publication and **no new claim on the eligible queued Delivery before restart**. After restart the export reached Ready and the pending Delivery was attempted; this does not establish SMTP acceptance. Both manager trials removed the admitted partial upload and served the authenticated backup page after restart. Neither manager trial exercised four simultaneous loads.
+
+**Pinned host gate: passed.** `guardian-flags-gate.ApYrUW` verified all 2,254 archived source files; `make lint` exited **0**. Full run `corrected-full.TjcT62` used a fresh extraction of the same revised archive, the serialized gate lock, and fresh disposable PostgreSQL with race, browser, accessibility and offline-key checks enabled. The wrapper and driver both exited **0**: **2,003 roots passed, 0 failed, 10 skipped; 5,423 subtests passed, none failed or skipped; 21 packages passed, 49 had no test files.** The ten root skips were eight subprocess helpers, the PostgreSQL <16 case and the optional nginx scale test. Terminal summary SHA-256 `f95707bcd0e736983bbe84d8d7e4d60422eeee485e37b3fcc1c01876f01725a7`; restricted raw stream `98c9dfee1e66a7112886400f38692b61333c23e99ac508020d7d7829203517d2`.
+
+The preceding exact-source attempt `corrected-full.nPLuIT` was interrupted by the server restart (driver SIGTERM, exit 143) during `internal/handlers`. At interruption, 899 roots and 2,716 subtests had passed, eight roots had skipped, and no failing test had been reported. Its partial counts are excluded from the passing run above. Lint was not repeated.
 
 ## Tagged historical source inventory
 

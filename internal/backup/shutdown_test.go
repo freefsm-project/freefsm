@@ -91,6 +91,36 @@ func TestShutdownInterruptsContendedInitiation(t *testing.T) {
 	m.Shutdown()
 }
 
+// Keep the actual image path shorter than /usr/local/bin/freefsm regardless
+// of TMPDIR. A symlink would resolve to the original, long test binary path.
+func shortGuardianExecutable(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, "f")
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := os.Open(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0700)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.Copy(out, in)
+	if err := errors.Join(err, out.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestForcedServiceExitStopsPostgresTool(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "freebsd" {
 		t.Skip("native service targets")
@@ -121,7 +151,7 @@ func TestForcedServiceExitStopsPostgresTool(t *testing.T) {
 	}
 	defer r.Close()
 	defer w.Close()
-	cmd := exec.Command(os.Args[0], "-test.run=^TestForcedServiceExitStopsPostgresTool$")
+	cmd := exec.Command(shortGuardianExecutable(t), "-test.run=^TestForcedServiceExitStopsPostgresTool$")
 	m := storageManager(t)
 	cmd.Env = append(os.Environ(), helper+"="+m.cfg.StateDir)
 	cmd.Stdout = w
