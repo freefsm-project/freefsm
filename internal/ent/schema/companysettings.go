@@ -44,7 +44,7 @@ func (CompanySettings) Fields() []ent.Field {
 		field.String("smtp_host").Default(""),
 		field.Int("smtp_port").Default(587),
 		field.String("smtp_user").Default(""),
-		field.String("smtp_password").Default(""),
+		field.String("smtp_password").Default("").Sensitive(),
 		field.String("smtp_from").Default(""),
 		field.String("email_auto_cc").Default(""),
 		field.Bool("email_tracking_enabled").Default(false),

@@ -8,6 +8,7 @@ import (
 	"flag"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -34,7 +35,6 @@ import (
 	"github.com/freefsm-project/freefsm/internal/services"
 	"github.com/freefsm-project/freefsm/internal/statusflow"
 	"github.com/go-chi/chi/v5"
-	"github.com/joho/godotenv"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -54,19 +54,26 @@ func run() error {
 	migrateFlag := flag.Bool("migrate", false, "recover, migrate and verify the instance, then exit")
 	recoverAdmin := flag.String("recover-admin", "", "reset an existing enabled Admin by email; read password and confirmation from stdin, then exit")
 	workflowPreflight := flag.String("workflow-preflight", "", "write pre-044 workflow evidence to a new restricted JSON file and exit")
+	var credentialAction string
+	flag.Func("credentials", "operator SMTP credential maintenance: inventory, migrate (private JSON stdin), rotate, or verify-active; stop the service first", func(action string) error {
+		if action == "" {
+			return errors.New("select a credentials operation")
+		}
+		credentialAction = action
+		return nil
+	})
 	flag.Parse()
+	if credentialAction != "" && (*workflowPreflight != "" || *migrateFlag || *seedFlag || *recoverAdmin != "" || flag.NArg() != 0) {
+		return errors.New("-credentials cannot be combined with another operation or positional arguments")
+	}
+	if *workflowPreflight != "" && (*migrateFlag || *seedFlag || *recoverAdmin != "") {
+		return errors.New("-workflow-preflight cannot be combined with another operation")
+	}
 	if (*recoverAdmin != "" && (*seedFlag || *migrateFlag)) || (*seedFlag && *migrateFlag) {
 		return errors.New("-recover-admin, -seed and -migrate are mutually exclusive")
 	}
 
-	if *configFile != "" {
-		if err := godotenv.Load(*configFile); err != nil {
-			slog.Error("load config file", "error", err)
-			return err
-		}
-	}
-
-	cfg, err := config.Load()
+	cfg, err := config.LoadWithFile(*configFile)
 	if err != nil {
 		slog.Error("config", "error", err)
 		return err
@@ -85,6 +92,9 @@ func run() error {
 	}
 
 	var logWriter io.Writer = os.Stdout
+	if credentialAction != "" {
+		logWriter = os.Stderr // Reserve stdout for the secret-free JSON inventory.
+	}
 	if cfg.LogFile != "" {
 		if err := os.MkdirAll(filepath.Dir(cfg.LogFile), 0755); err != nil {
 			slog.Error("create log directory", "error", err)
@@ -96,7 +106,7 @@ func run() error {
 			return err
 		}
 		defer f.Close()
-		logWriter = io.MultiWriter(os.Stdout, f)
+		logWriter = io.MultiWriter(logWriter, f)
 	}
 
 	logger := slog.New(slog.NewTextHandler(logWriter, &slog.HandlerOptions{Level: logLevel}))
@@ -106,6 +116,13 @@ func run() error {
 	control, err := instancecontrol.New(cfg.StateDir)
 	if err != nil {
 		return err
+	}
+	if credentialAction == "" && *recoverAdmin == "" && *workflowPreflight == "" && !*seedFlag && !*migrateFlag {
+		release, err := control.ServiceLock()
+		if err != nil {
+			return err
+		}
+		defer release()
 	}
 	var pool *pgxpool.Pool
 	disabledReason := config.BackupDisabledReason()
@@ -137,6 +154,38 @@ func run() error {
 		return err
 	}
 	defer manager.Shutdown()
+	if credentialAction != "" {
+		return runCredentialMaintenance(context.Background(), cfg.DSN(), manager, credentialAction, os.Stdin, os.Stdout)
+	}
+	if *workflowPreflight != "" {
+		return manager.WithOperatorAccess(context.Background(), func(ctx context.Context) error {
+			db, err := database.Connect(ctx, cfg.DSN())
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			inventory, err := db.WorkflowPreflight(ctx)
+			if err != nil {
+				return err
+			}
+			file, err := os.OpenFile(*workflowPreflight, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+			if err != nil {
+				return err
+			}
+			encoder := json.NewEncoder(file)
+			encoder.SetIndent("", "  ")
+			if err = encoder.Encode(inventory); err != nil {
+				file.Close()
+				return err
+			}
+			return file.Close()
+		})
+	}
+	if *recoverAdmin == "" {
+		if err := checkInitialCredentials(context.Background(), cfg.DSN(), control, manager); err != nil {
+			return err
+		}
+	}
 	startup, err := manager.BeginStartup(context.Background())
 	if err != nil {
 		return err
@@ -178,23 +227,6 @@ func run() error {
 		return err
 	}
 	defer db.Close()
-	if *workflowPreflight != "" {
-		inventory, err := db.WorkflowPreflight(startupCtx)
-		if err != nil {
-			return err
-		}
-		file, err := os.OpenFile(*workflowPreflight, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err != nil {
-			return err
-		}
-		encoder := json.NewEncoder(file)
-		encoder.SetIndent("", "  ")
-		if err = encoder.Encode(inventory); err != nil {
-			file.Close()
-			return err
-		}
-		return file.Close()
-	}
 	pool = db.Pool
 	slog.Info("database connected")
 	preflightCtx, preflightCancel := context.WithTimeout(startupCtx, 15*time.Second)
@@ -296,7 +328,13 @@ func run() error {
 		Sender:  delivery.NewSMTPSender(workerEmail),
 		Hook:    statusflow.NewAcceptanceHook(statusflow.New(db.Pool)),
 	}
+	srv := newHTTPServer(cfg.Addr, applicationHandler)
+	listener, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		return errors.New("cannot bind FREEFSM_ADDR; check the TCP address, port availability and service permissions")
+	}
 	if err := startup.Finish(startupCtx); err != nil {
+		listener.Close()
 		return err
 	}
 	workerDone := make(chan struct{})
@@ -328,11 +366,10 @@ func run() error {
 		}
 	}()
 
-	srv := newHTTPServer(cfg.Addr, applicationHandler)
 	serverErr := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "addr", cfg.Addr)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		slog.Info("listening", "addr", listener.Addr())
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErr <- err
 		}
 	}()

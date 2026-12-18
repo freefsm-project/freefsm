@@ -57,10 +57,19 @@ This README describes functionality released through `v0.7.0`.
 - `templ` CLI: `go install github.com/a-h/templ/cmd/templ@v0.3.1020`
 - Ensure `$HOME/go/bin` is in `$PATH`
 
+PostgreSQL 16+ is the minimum capability contract, not validation of every later
+major. The [finalized intended release support matrix](deploy/README.md#intended-release-support-matrix)
+is Debian 13 amd64 and FreeBSD 14.5 amd64 with PostgreSQL 16 and matching-major
+tools. [Published #107 qualification](https://github.com/freefsm-project/freefsm/issues/107#issuecomment-7565541040)
+covers the `v1.0.0-rc.1` native artifacts on these targets with PostgreSQL 16.15.
+
 ### Database
 
+In `psql`, set a generated database password at the prompt:
+
 ```sql
-CREATE USER freefsm WITH PASSWORD 'changeme';
+CREATE USER freefsm;
+\password freefsm
 CREATE DATABASE freefsm OWNER freefsm;
 GRANT ALL PRIVILEGES ON DATABASE freefsm TO freefsm;
 ```
@@ -74,13 +83,17 @@ PostgreSQL.
 ```bash
 git clone https://github.com/freefsm-project/freefsm.git
 cd freefsm
-cp .env.example .env
+install -m 0600 .env.example .env
 # Edit .env: replace the FREEFSM_DB_PASSWORD, FREEFSM_SESSION_SECRET,
 # and FREEFSM_SETUP_TOKEN placeholders
 
 make run
 # http://localhost:3000
 ```
+
+Keep `.env` and any `-config` file outside the upload and state directories.
+Use a regular file owned by root or the service account, mode `0600` (or
+`0640` for the service's effective group, restricted to trusted readers).
 
 ### First-Time Setup
 
@@ -115,7 +128,7 @@ Seeding refuses to run and exits unsuccessfully if any customers already exist.
 | `FREEFSM_ADDR` | `:3000` | HTTP listen address |
 | `FREEFSM_LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
 | `FREEFSM_LOG_FILE` | *(empty)* | Optional file path for application logs |
-| `FREEFSM_SESSION_SECRET` | *(required)* | Required startup value currently reserved for session configuration |
+| `FREEFSM_SESSION_SECRET` | *(required)* | Operator-held secret used for online save-intent and history protection; changing it affects reconciliation of existing save intents |
 | `FREEFSM_SETUP_TOKEN` | *(required)* | Initial admin registration token |
 | `FREEFSM_PUBLIC_URL` | *(empty)* | Optional public origin; recommended for externally valid email links and tracking URLs |
 | `FREEFSM_UPLOAD_DIR` | `/var/lib/freefsm/uploads` (Linux); `/var/db/freefsm/uploads` (FreeBSD) | File upload storage |
@@ -220,11 +233,12 @@ GRANT ALL PRIVILEGES ON DATABASE freefsm_test TO freefsm;
 ```
 
 ```bash
-FREEFSM_TEST_DATABASE_URL='postgres://freefsm:changeme@localhost/freefsm_test?sslmode=disable' \
+FREEFSM_TEST_DATABASE_URL="$TEST_CLUSTER_APPLICATION_URL" \
 FREEFSM_INSTALLATION_TEST_ADMIN_URL="$TEST_CLUSTER_ADMIN_URL" make test
 ```
 
-Use a normal application role for `FREEFSM_TEST_DATABASE_URL` and set
+Set `TEST_CLUSTER_APPLICATION_URL` to the disposable `freefsm_test` database
+using a normal application role, and set
 `TEST_CLUSTER_ADMIN_URL` to a separate administrator on the same disposable
 PostgreSQL host/port. Installation provisioning and the export MVCC fixtures use
 that administrator. The export fixtures perform their deliberate out-of-band

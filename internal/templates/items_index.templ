@@ -2,6 +2,7 @@ package templates
 
 import "fmt"
 import "net/url"
+import "context"
 
 func itemListScope(archived bool) url.Values {
 	if archived { return url.Values{"archived": {"1"}} }
@@ -20,9 +21,12 @@ templ ItemsIndex(p ItemListPageData) {
 
 templ ItemsListContent(p ItemListPageData) {
 	<div id="item-list-content" class="focused-list-content">
+		@MasterExportLink("/items/export", itemExportQuery(ctx, p))
+		@MasterExportLink("/pricebook/export", itemExportQuery(ctx, p))
+		@MasterExportLink("/items/cost/export", itemExportQuery(ctx, p))
 		if itemPermission(ctx, "item.archived.view") {
 			<nav aria-label="Item archive views">
-				<a href="/items">Current Items</a>
+				<a href="/items?q=&archived=0">Current Items</a>
 				<a href="/items?archived=1">Archived Items</a>
 			</nav>
 		}
@@ -36,6 +40,13 @@ templ ItemsListContent(p ItemListPageData) {
 		}
 		@ItemsTable(p)
 	</div>
+}
+
+func itemExportQuery(ctx context.Context, p ItemListPageData) url.Values {
+	q := url.Values{"search":{p.Search}, "sort":{"name"}}
+	if p.Archived { q.Set("archived", "1"); q.Set("archived_only", "1") }
+	if p.Search != "" && itemPermission(ctx, "pricebook.view") { q.Set("search_sku", "1") }
+	return q
 }
 
 templ ItemsTable(p ItemListPageData) {
@@ -56,10 +67,7 @@ templ ItemsTable(p ItemListPageData) {
 			<tbody>
 				if len(p.Items) == 0 {
 					<tr><td colspan="6" class="work-queue-empty">
-						<p>No items found.</p>
-						if itemPermission(ctx, "item.create") {
-							<a href="/items/new" role="button" class="outline">Create your first item</a>
-						}
+						@ListEmptyState(p.Total,p.Page,p.Search!="",operationalNewURL(ctx,"/items/new"),"Create your first item")
 					</td></tr>
 				}
 				for _, i := range p.Items {

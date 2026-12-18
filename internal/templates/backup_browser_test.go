@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,16 @@ import (
 	"github.com/freefsm-project/freefsm/internal/backup"
 	"github.com/freefsm-project/freefsm/internal/ent"
 )
+
+func TestRestoreReviewWarnsBeforeConfirmation(t *testing.T) {
+	page := renderComponent(t, BackupPage("Destination", "", "enabled"))
+	_, review, found := strings.Cut(page, `id="backup-review"`)
+	review, _, form := strings.Cut(review, `id="backup-restore"`)
+	if !found || !form || !strings.Contains(review, "All history after the backup will be lost") ||
+		!strings.Contains(review, "Email sent since the backup may be sent again") {
+		t.Fatal("restore review must warn about lost history and repeat email before confirmation")
+	}
+}
 
 // Complements the real-PostgreSQL handler test with browser transfer semantics,
 // production HTMX, and execution of the actual inline backup UI script.

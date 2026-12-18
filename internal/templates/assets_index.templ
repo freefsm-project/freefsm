@@ -21,9 +21,11 @@ templ AssetIndex(p AssetListPageData) {
 
 templ AssetListContent(p AssetListPageData) {
 	<div id="asset-list-content" class="focused-list-content">
+		@MasterExportLink("/assets/export", assetExportQuery(p))
+		@MasterExportLink("/service-entries/export", nil)
 		if navigationPermission(ctx, "asset.archived.view", "A") {
 			<nav aria-label="Asset archive views">
-				<a href="/assets">Current Assets</a>
+				<a href="/assets?q=&archived=0">Current Assets</a>
 				<a href="/assets?archived=1">Archived Assets</a>
 			</nav>
 		}
@@ -32,6 +34,7 @@ templ AssetListContent(p AssetListPageData) {
 			SearchPlaceholder: "Search assets...", NewURL: operationalNewURL(ctx, "/assets/new"), NewLabel: "New Asset",
 			ShowFilter: true,
 			Filters: filterValues("asset_type_id", fmt.Sprintf("%d", p.AssetTypeID), "asset_status_id", fmt.Sprintf("%d", p.AssetStatusID)),
+			FilterFields: []string{"asset_type_id","asset_status_id"},
 			Scope: assetListScope(p),
 			FilterCount: activeFilterCount(filterValues("asset_type_id", fmt.Sprintf("%d", p.AssetTypeID), "asset_status_id", fmt.Sprintf("%d", p.AssetStatusID))),
 		}) {
@@ -56,6 +59,16 @@ templ AssetListContent(p AssetListPageData) {
 	</div>
 }
 
+func assetExportQuery(p AssetListPageData) url.Values {
+	q := assetListScope(p)
+	q.Set("search", p.Search)
+	q.Set("sort", "updated")
+	q.Set("asset_type_id", fmt.Sprint(p.AssetTypeID))
+	q.Set("asset_status_id", fmt.Sprint(p.AssetStatusID))
+	if p.Archived { q.Set("archived_only", "1") }
+	return q
+}
+
 templ AssetTable(p AssetListPageData) {
 	<div class="focused-list-results">
 		<div class="work-queue-wrap">
@@ -74,10 +87,7 @@ templ AssetTable(p AssetListPageData) {
 			<tbody>
 				if len(p.Assets) == 0 {
 					<tr><td colspan="7" class="work-queue-empty">
-						<p>No assets found.</p>
-						if navigationPermission(ctx, "asset.create", "A") {
-							<a href="/assets/new" role="button" class="outline">Create your first asset</a>
-						}
+						@ListEmptyState(p.Total,p.Page,p.Search!="" || p.AssetTypeID>0 || p.AssetStatusID>0,operationalNewURL(ctx,"/assets/new"),"Create Asset")
 					</td></tr>
 				}
 				for _, a := range p.Assets {

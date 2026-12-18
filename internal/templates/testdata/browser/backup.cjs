@@ -194,6 +194,12 @@ const { chromium } = require('playwright-core');
       assert.equal(await page.locator('#backup-review').isVisible(), false, 'unvalidated upload must not offer restore');
     }
     await page.locator('#backup-review').waitFor({ state: 'visible' });
+    const review = await page.locator('#backup-review').innerText();
+    assert.match(review, /All history after the backup will be lost/);
+    assert.match(review, /Email sent since the backup may be sent again/);
+    assert.match(review, /encrypted SMTP credentials, come from the archive/);
+    assert.match(review, /keeps its configuration, database credentials, upload and recovery storage roots, and external encryption keys/);
+    assert.match(review, /archive password does not replace those keys/);
     await activityRefreshed(beforeUpload);
     assert.equal(await page.locator('#backup-progress a[href="/login"]').count(), 0);
     assert.ok((await page.locator('#backup-metadata').textContent()).includes(op.SourceName));

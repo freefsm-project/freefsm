@@ -84,6 +84,11 @@ policy repair with an Administrator; recovery does not silently relax policy.
 
 See [the deployment runbook](../deploy/README.md) for the installed executable's
 `-recover-admin` command, configuration and restricted state-directory handling.
+Before invoking it, change to a service-accessible working directory, for example
+`cd /`. The application checks the current directory's optional `.env` even with
+an explicit `-config`; an inherited unreadable `/root` directory fails
+configuration loading. Use the intended restricted configuration and avoid
+unintended local `.env` files.
 It requires host execution and recovers only an **existing, enabled, initialized
 protected Administrator identity**, never a role label. It enforces the same
 policy, sets a temporary password, revokes sessions and current recovery links,

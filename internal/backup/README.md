@@ -243,6 +243,14 @@ target. COPY rows stream in 64 KiB fragments, including large bytea values; full
 archives and database payloads are never buffered in memory. Scrypt's work factor
 is capped at 18 on upload. Capacity checks retain a 256 MiB local free-space floor.
 
+One stored encrypted SMTP credential is limited to 32 MiB after COPY unescaping.
+Capture and review check this even if the optional aggregate credential inventory
+is omitted. Capture checks envelope syntax; restore review authenticates each
+bounded value with the destination key ring before replacement. A long legacy
+plaintext field is streamed into the protected dump without using this envelope
+budget; it cannot pass credential review as an encrypted value. See the
+[operator compatibility notes](../../docs/mail-map-integrations.md#destination-restore-drill).
+
 Transfer artifacts expire one hour after terminal/ready state, with timer and
 request-driven cleanup. Per-transfer flock leases prevent another process's
 startup cleanup from deleting a live staged upload or download. Active downloads retain their file until closed; expiry

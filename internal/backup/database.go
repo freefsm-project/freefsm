@@ -6,7 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"github.com/freefsm-project/freefsm/internal/emailpolicy"
+	"hash"
 	"io"
 	"net/url"
 	"os"
@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/freefsm-project/freefsm/internal/emailpolicy"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -190,9 +191,6 @@ func (m *Manager) prepare(ctx context.Context, dir string) (string, error) {
 			return "", e
 		}
 	}
-	if e := importData(ctx, nil, filepath.Join(dir, "data.sql")); e != nil {
-		return "", e
-	}
 	return schemaHash(filepath.Join(dir, "pre-data.sql"), filepath.Join(dir, "post-data.sql"))
 }
 
@@ -207,13 +205,31 @@ var settings = map[string]bool{
 
 // Data SQL is never executed. Only exact COPY headers and numeric sequence
 // assignments are interpreted; pgx sends COPY bytes through the wire protocol.
-func importData(ctx context.Context, c *pgx.Conn, p string, references ...map[string]bool) error {
+func importData(ctx context.Context, c *pgx.Conn, p string) error {
+	return readData(ctx, c, p, nil, nil)
+}
+
+type payloadReview struct {
+	capture         bool
+	paths           map[string]bool
+	credentials     []string
+	credentialBytes int
+	omitInventory   bool
+	remaining       map[string]int
+	restored        func(id, credential string) error
+}
+
+func readData(ctx context.Context, c *pgx.Conn, p string, review *payloadReview, digest hash.Hash) error {
 	f, e := os.Open(p)
 	if e != nil {
 		return e
 	}
 	defer f.Close()
-	r := bufio.NewReaderSize(f, 65536)
+	var input io.Reader = f
+	if digest != nil {
+		input = io.TeeReader(input, digest)
+	}
+	r := bufio.NewReaderSize(input, 65536)
 	tables := map[string]bool{}
 	sequences := map[string]bool{}
 	for {
@@ -234,8 +250,8 @@ func importData(ctx context.Context, c *pgx.Conn, p string, references ...map[st
 				return engineFailure(FailureArchiveFormat, "duplicate COPY table")
 			}
 			tables[match[1]] = true
-			cr := &copyReader{r: r, pathColumn: -1, columns: len(strings.Split(match[2], ", "))}
-			if len(references) > 0 {
+			cr := &copyReader{r: r, pathColumn: -1, idColumn: -1, columns: len(strings.Split(match[2], ", "))}
+			if review != nil {
 				column := ""
 				if match[1] == "files" {
 					column = "file_path"
@@ -244,9 +260,16 @@ func importData(ctx context.Context, c *pgx.Conn, p string, references ...map[st
 					column = "invoice_logo_path"
 				}
 				for i, v := range strings.Split(match[2], ", ") {
+					if match[1] == "company_settings" && strings.Trim(v, `"`) == "id" && review.restored != nil {
+						cr.idColumn = i
+					}
+					if match[1] == "company_settings" && strings.Trim(v, `"`) == "smtp_password" {
+						cr.review = review
+						cr.credentialColumn = i
+					}
 					if column != "" && strings.Trim(v, `"`) == column {
 						cr.pathColumn = i
-						cr.references = references[0]
+						cr.references = review.paths
 					}
 				}
 			}
@@ -302,15 +325,20 @@ func readLine(r *bufio.Reader) (string, error) {
 }
 
 type copyReader struct {
-	r          *bufio.Reader
-	pending    string
-	done       bool
-	pathColumn int
-	references map[string]bool
-	columns    int
-	rowOpen    bool
-	fieldIndex int
-	pathValue  strings.Builder
+	r                *bufio.Reader
+	pending          string
+	done             bool
+	pathColumn       int
+	references       map[string]bool
+	columns          int
+	rowOpen          bool
+	fieldIndex       int
+	pathValue        strings.Builder
+	review           *payloadReview
+	credentialColumn int
+	credentialValue  credentialField
+	idColumn         int
+	rowID            strings.Builder
 }
 
 func (c *copyReader) Read(p []byte) (int, error) {
@@ -337,6 +365,12 @@ func (c *copyReader) Read(p []byte) (int, error) {
 				if c.columns > 0 && c.fieldIndex+1 != c.columns {
 					return 0, engineFailure(FailureArchiveFormat, "COPY row column count mismatch")
 				}
+				if c.review != nil {
+					if err := c.credentialValue.finish(c.review, c.rowID.String()); err != nil {
+						return 0, err
+					}
+					c.rowID.Reset()
+				}
 				if c.references != nil {
 					v := c.pathValue.String()
 					if v != "" && v != `\N` {
@@ -359,6 +393,17 @@ func (c *copyReader) Read(p []byte) (int, error) {
 				}
 				c.pathValue.WriteByte(ch)
 			}
+			if c.review != nil && c.fieldIndex == c.credentialColumn {
+				if err := c.credentialValue.add(ch, c.review); err != nil {
+					return 0, err
+				}
+			}
+			if c.review != nil && c.fieldIndex == c.idColumn {
+				if c.rowID.Len() >= 80 {
+					return 0, engineFailure(FailureArchiveFormat, "invalid credential row identifier")
+				}
+				c.rowID.WriteByte(ch)
+			}
 		}
 		c.rowOpen = e == bufio.ErrBufferFull
 		c.pending = s
@@ -367,7 +412,34 @@ func (c *copyReader) Read(p []byte) (int, error) {
 	c.pending = c.pending[n:]
 	return n, nil
 }
-func (m *Manager) apply(ctx context.Context, trusted, data string) error {
+
+func (review *payloadReview) recordCredential(id, value string) error {
+	if review.capture {
+		review.credentials = append(review.credentials, value)
+		review.credentialBytes += len(value) + 3
+		return nil
+	}
+	if err := verifyProviderCredential(value); err != nil {
+		return err
+	}
+	if review.remaining != nil {
+		n := review.remaining[value]
+		switch n {
+		case 0:
+			return engineFailure(FailureArchiveIntegrity, "credential inventory differs from database payload")
+		case 1:
+			delete(review.remaining, value)
+		default:
+			review.remaining[value] = n - 1
+		}
+	}
+	if review.restored != nil {
+		return review.restored(id, value)
+	}
+	return nil
+}
+
+func (m *Manager) apply(ctx context.Context, trusted, data, reviewedDigest string) error {
 	if e := m.advanceGeneration(); e != nil {
 		return e
 	}
@@ -385,7 +457,19 @@ func (m *Manager) apply(ctx context.Context, trusted, data string) error {
 	// Only locally captured schema is ever supplied to a SQL interpreter.
 	for _, section := range []string{"pre-data", "post-data"} {
 		if section == "post-data" {
-			if e = importData(ctx, c, filepath.Join(data, "data.sql")); e != nil {
+			// Hash the same stream consumed by COPY on this connection. A
+			// post-review change fails the restore while rollback is still armed.
+			source := filepath.Join(data, "data.sql")
+			if reviewedDigest == "" {
+				e = importData(ctx, c, source)
+			} else {
+				h := sha256.New()
+				e = readData(ctx, c, source, nil, h)
+				if e == nil && fmt.Sprintf("%x", h.Sum(nil)) != reviewedDigest {
+					e = engineFailure(FailureArchiveIntegrity, "imported database data differs from review")
+				}
+			}
+			if e != nil {
 				return e
 			}
 		}
@@ -534,15 +618,93 @@ func decodeCopyPath(s string) (string, error) {
 	return b.String(), nil
 }
 
-func validateReferences(ctx context.Context, dir string, man manifest) error {
+// pg_dump normally emits an envelope literally, but COPY text also allows
+// escaped characters and one-to-three octal or one-to-two hex digits.
+func decodeCredentialField(raw string) (string, error) {
+	value, _, err := decodeCredentialChunk(raw, true)
+	return value, err
+}
+
+func decodeCredentialChunk(raw string, final bool) (string, int, error) {
+	if !strings.Contains(raw, `\`) {
+		return raw, len(raw), nil
+	}
+	var result strings.Builder
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' {
+			result.WriteByte(raw[i])
+			continue
+		}
+		if !final && len(raw)-i < 4 {
+			return result.String(), i, nil // carry a possible octal/hex escape across the buffer boundary
+		}
+		i++
+		if i == len(raw) {
+			return "", 0, engineFailure(FailureArchiveFormat, "invalid credential COPY encoding")
+		}
+		ch := raw[i]
+		switch ch {
+		case 'b':
+			result.WriteByte('\b')
+		case 'f':
+			result.WriteByte('\f')
+		case 'n':
+			result.WriteByte('\n')
+		case 'r':
+			result.WriteByte('\r')
+		case 't':
+			result.WriteByte('\t')
+		case 'v':
+			result.WriteByte('\v')
+		default:
+			base, limit, start := 8, 3, i
+			if ch == 'x' {
+				base, limit, start = 16, 2, i+1
+			}
+			end := start
+			for end < len(raw) && end-start < limit {
+				if _, err := strconv.ParseUint(raw[end:end+1], base, 8); err != nil {
+					break
+				}
+				end++
+			}
+			if end == start {
+				result.WriteByte(ch)
+			} else {
+				value, _ := strconv.ParseUint(raw[start:end], base, 16)
+				result.WriteByte(byte(value))
+				i = end - 1
+			}
+		}
+	}
+	return result.String(), len(raw), nil
+}
+
+func validatePayload(ctx context.Context, dir string, man *manifest, restored func(string, string) error) (string, error) {
 	references := map[string]bool{}
 	for _, v := range man.Paths {
 		if references[v.Original] {
-			return engineFailure(FailureFileReferences, "duplicate path mapping")
+			return "", engineFailure(FailureFileReferences, "duplicate path mapping")
 		}
 		references[v.Original] = true
 	}
-	return importData(ctx, nil, filepath.Join(dir, "data.sql"), references)
+	review := payloadReview{paths: references, restored: restored}
+	if man.ProviderCredentials != nil {
+		review.remaining = make(map[string]int)
+		for _, value := range man.ProviderCredentials {
+			review.remaining[value]++
+		}
+	}
+	digest := sha256.New()
+	if err := readData(ctx, nil, filepath.Join(dir, "data.sql"), &review, digest); err != nil {
+		return "", err
+	}
+	// Older format-1 archives may omit the credential inventory. Use the
+	// authenticated dump as authority in either case, including on recheck.
+	if len(review.remaining) != 0 {
+		return "", engineFailure(FailureArchiveIntegrity, "credential inventory differs from database payload")
+	}
+	return fmt.Sprintf("%x", digest.Sum(nil)), nil
 }
 
 // Trusted schema is captured independently from the upload while ordinary

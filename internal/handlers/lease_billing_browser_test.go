@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -59,6 +60,21 @@ func TestLeaseBillingRetryReplacementBrowser(t *testing.T) {
 		t.Fatal("missing injected failure")
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("/test/generation", func(w http.ResponseWriter, r *http.Request) {
+		var invoice, predecessor int64
+		err := pool.QueryRow(r.Context(), `
+			SELECT g.invoice_id, coalesce(g.predecessor_invoice_id, 0)
+			FROM lease_invoice_generations g
+			WHERE g.obligation_id=$1 AND NOT EXISTS (
+				SELECT 1 FROM lease_invoice_generations successor WHERE successor.predecessor_invoice_id=g.invoice_id
+			)`, obligation).Scan(&invoice, &predecessor)
+		if err != nil {
+			http.Error(w, "generation unavailable", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]int64{"invoice": invoice, "predecessor": predecessor})
+	})
 	mux.HandleFunc("/test/repair", func(w http.ResponseWriter, r *http.Request) {
 		_, err := pool.Exec(r.Context(), `DROP TRIGGER browser_billing_fault ON authorization_audit`)
 		if err != nil {

@@ -1,5 +1,9 @@
 # FreeFSM Configuration
 # Copy to /etc/freefsm.conf
+# Application dotenv syntax (not systemd EnvironmentFile). See
+# deploy/linux-config-migration.md before migrating an existing installation.
+# Existing process environment wins. Single-quote literal dollars/hashes;
+# double quotes/unquoted values expand dotenv variables.
 
 FREEFSM_DB_HOST=localhost
 FREEFSM_DB_PORT=5432

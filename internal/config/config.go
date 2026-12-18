@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -12,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/freefsm-project/freefsm/internal/credentials"
-	"github.com/joho/godotenv"
 )
 
 var (
@@ -60,9 +60,49 @@ type Config struct {
 }
 
 func Load() (*Config, error) {
-	godotenv.Load()
+	return LoadWithFile("")
+}
+
+// LoadWithFile fills missing environment values from the selected file, then
+// .env. Validate both files against the final, precedence-resolved roots.
+func LoadWithFile(path string) (*Config, error) {
+	var files []configFile
+	for _, source := range []struct {
+		path     string
+		optional bool
+	}{{path, false}, {".env", true}} {
+		if source.path == "" {
+			continue
+		}
+		file, err := loadEnvFile(source.path, source.optional)
+		if err != nil {
+			return nil, err
+		}
+		if file != nil {
+			files = append(files, *file)
+		}
+	}
 	if err := credentials.ValidateConfiguration(); err != nil {
 		return nil, err
+	}
+	dbPort, err := boundedEnvInt64("FREEFSM_DB_PORT", 5432, 65535)
+	if err != nil {
+		return nil, err
+	}
+	// The guarded upload reader adds 1 MiB of multipart overhead and one
+	// overflow-detection byte. Keep that budget representable as an int64.
+	maxUploadSize, err := boundedEnvInt64("FREEFSM_MAX_UPLOAD_SIZE", 26214400, math.MaxInt64-(1<<20)-1)
+	if err != nil {
+		return nil, err
+	}
+	logLevel := "info"
+	if raw, ok := os.LookupEnv("FREEFSM_LOG_LEVEL"); ok {
+		switch raw {
+		case "debug", "info", "warn", "error":
+			logLevel = raw
+		default:
+			return nil, fmt.Errorf("FREEFSM_LOG_LEVEL must be debug, info, warn or error")
+		}
 	}
 	uploadDefault := "/var/lib/freefsm/uploads"
 	if runtime.GOOS == "freebsd" {
@@ -71,24 +111,26 @@ func Load() (*Config, error) {
 
 	cfg := &Config{
 		DBHost:        getEnv("FREEFSM_DB_HOST", "localhost"),
-		DBPort:        getEnvInt("FREEFSM_DB_PORT", 5432),
+		DBPort:        int(dbPort),
 		DBName:        getEnv("FREEFSM_DB_NAME", "freefsm"),
 		DBUser:        getEnv("FREEFSM_DB_USER", "freefsm"),
 		DBPassword:    getEnv("FREEFSM_DB_PASSWORD", ""),
 		DBSSLMode:     getEnv("FREEFSM_DB_SSLMODE", "disable"),
 		Addr:          getEnv("FREEFSM_ADDR", ":3000"),
-		LogLevel:      getEnv("FREEFSM_LOG_LEVEL", "info"),
+		LogLevel:      logLevel,
 		LogFile:       getEnv("FREEFSM_LOG_FILE", ""),
 		SessionSecret: getEnv("FREEFSM_SESSION_SECRET", ""),
 		SetupToken:    getEnv("FREEFSM_SETUP_TOKEN", ""),
 		PublicURL:     strings.TrimRight(getEnv("FREEFSM_PUBLIC_URL", ""), "/"),
 		UploadDir:     getEnv("FREEFSM_UPLOAD_DIR", uploadDefault),
-		MaxUploadSize: getEnvInt64("FREEFSM_MAX_UPLOAD_SIZE", 26214400),
+		MaxUploadSize: maxUploadSize,
 		TileURL:       getEnv("FREEFSM_TILE_URL", "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"),
 		GeocoderURL:   strings.TrimRight(getEnv("FREEFSM_GEOCODER_URL", ""), "/"),
 	}
 	cfg.StateDir = getEnv("FREEFSM_STATE_DIR", filepath.Join(filepath.Dir(filepath.Clean(cfg.UploadDir)), "state"))
-	var err error
+	if err := validateConfigPlacement(files, cfg.UploadDir, cfg.StateDir); err != nil {
+		return nil, err
+	}
 	cfg.API, err = loadAPIConfig()
 	if err != nil {
 		return nil, err
@@ -99,6 +141,15 @@ func Load() (*Config, error) {
 	}
 	if cfg.SetupToken == "" {
 		return nil, fmt.Errorf("FREEFSM_SETUP_TOKEN is required")
+	}
+	if cfg.SessionSecret == "generate-a-random-secret-here" {
+		return nil, fmt.Errorf("replace the sample FREEFSM_SESSION_SECRET with a generated secret")
+	}
+	if cfg.SetupToken == "generate-a-random-setup-token-here" {
+		return nil, fmt.Errorf("replace the sample FREEFSM_SETUP_TOKEN with a generated token")
+	}
+	if cfg.DBPassword == "changeme" {
+		return nil, fmt.Errorf("replace the sample FREEFSM_DB_PASSWORD with the configured database password")
 	}
 	if cfg.PublicURL != "" {
 		parsed, err := url.Parse(cfg.PublicURL)
@@ -155,22 +206,14 @@ func getEnv(key, def string) string {
 	return def
 }
 
-func getEnvInt(key string, def int) int {
-	if v := os.Getenv(key); v != "" {
-		n, err := strconv.Atoi(v)
-		if err == nil {
-			return n
-		}
+func boundedEnvInt64(key string, def, max int64) (int64, error) {
+	raw, supplied := os.LookupEnv(key)
+	if !supplied {
+		return def, nil
 	}
-	return def
-}
-
-func getEnvInt64(key string, def int64) int64 {
-	if v := os.Getenv(key); v != "" {
-		n, err := strconv.ParseInt(v, 10, 64)
-		if err == nil {
-			return n
-		}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 1 || n > max {
+		return 0, fmt.Errorf("%s must be an integer between 1 and %d", key, max)
 	}
-	return def
+	return n, nil
 }

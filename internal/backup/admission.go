@@ -10,6 +10,57 @@ import (
 	"github.com/freefsm-project/freefsm/internal/instancecontrol"
 )
 
+// WithOperatorAccess reserves a stable generation for standalone upgrade
+// review and credential maintenance. It never recovers or publishes admission.
+func (m *Manager) WithOperatorAccess(ctx context.Context, run func(context.Context) error) error {
+	unlock, err := m.cfg.Control.OperationLock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := m.requireNoJournal(); err != nil {
+		return err
+	}
+	if !m.BeforeVerifiedAdmission() {
+		var release func()
+		ctx, release, err = m.cfg.Control.Enter(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+	return run(ctx)
+}
+
+// BeforeVerifiedAdmission identifies a fresh or legacy installation under
+// OperationLock. Legacy restore retained its generation after cleanup, but
+// never an admission decision. A journal, pending activity, modern resolution
+// or unknown artifact must go through recovery instead of credential bootstrap.
+func (m *Manager) BeforeVerifiedAdmission() bool {
+	if _, err := os.Lstat(filepath.Join(m.cfg.StateDir, "maintenance")); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	entries, err := os.ReadDir(m.root)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		switch entry.Name() {
+		case "schema-generation.json":
+			if _, err := m.resolutionGeneration(); err != nil {
+				return false
+			}
+		case "last-failure.json":
+			if !entry.Type().IsRegular() {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // VerifyAdmission is read-only persistence reconciliation under Control's D1
 // locks. It never chooses a generation or performs recovery/cleanup.
 func (m *Manager) VerifyAdmission(data json.RawMessage) error {
@@ -103,14 +154,10 @@ func (m *Manager) verifyInstalled(ctx context.Context) error {
 	if _, err := m.mappings(ctx); err != nil {
 		return err
 	}
-	credentials, err := m.providerCredentials(ctx)
-	if err != nil {
+	if err := m.verifyInstalledCredentials(ctx, false); err != nil {
 		return err
 	}
-	if err = verifyProviderKeys(credentials); err != nil {
-		return err
-	}
-	if _, err = inventory(m.cfg.UploadDir); err != nil {
+	if _, err := inventory(m.cfg.UploadDir); err != nil {
 		return err
 	}
 	return syncDir(m.cfg.UploadDir)

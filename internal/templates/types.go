@@ -321,6 +321,7 @@ type ListToolbarData struct {
 	ShowFilter        bool
 	FilterCount       int
 	Filters           url.Values
+	FilterFields      []string
 	Scope             url.Values
 }
 
@@ -611,15 +612,16 @@ type SelectOption struct {
 type FormInput struct{ Name, Value string }
 
 type JobListPageData struct {
-	Jobs       []JobRow
-	Page       int
-	PerPage    int
-	Total      int
-	TotalPages int
-	Search     string
-	StatusID   int64
-	CustomerID int64
-	Statuses   []SelectOption
+	Scope, Sort string
+	Jobs        []JobRow
+	Page        int
+	PerPage     int
+	Total       int
+	TotalPages  int
+	Search      string
+	StatusID    int64
+	CustomerID  int64
+	Statuses    []SelectOption
 }
 
 type JobFormPageData struct {
@@ -703,16 +705,17 @@ type EstimateDetail struct {
 }
 
 type EstimateListPageData struct {
-	Validity   string
-	Estimates  []EstimateRow
-	Page       int
-	PerPage    int
-	Total      int
-	TotalPages int
-	Search     string
-	StatusID   int64
-	CustomerID int64
-	Statuses   []SelectOption
+	Scope, Sort string
+	Validity    string
+	Estimates   []EstimateRow
+	Page        int
+	PerPage     int
+	Total       int
+	TotalPages  int
+	Search      string
+	StatusID    int64
+	CustomerID  int64
+	Statuses    []SelectOption
 }
 
 type EstimateFormPageData struct {
@@ -792,15 +795,16 @@ type InvoiceDetail struct {
 }
 
 type InvoiceListPageData struct {
-	Invoices   []InvoiceRow
-	Page       int
-	PerPage    int
-	Total      int
-	TotalPages int
-	Search     string
-	StatusID   int64
-	CustomerID int64
-	Statuses   []SelectOption
+	Scope, Sort string
+	Invoices    []InvoiceRow
+	Page        int
+	PerPage     int
+	Total       int
+	TotalPages  int
+	Search      string
+	StatusID    int64
+	CustomerID  int64
+	Statuses    []SelectOption
 }
 
 type UserRow struct {
@@ -1651,15 +1655,6 @@ type CustomFieldDisplay struct {
 type CustomFieldsWidgetData struct {
 	Fields   []CustomFieldDisplay
 	EditMode bool
-}
-
-type SearchPageData struct {
-	Query     string
-	Customers []services.SearchResult
-	Jobs      []services.SearchResult
-	Projects  []services.SearchResult
-	Invoices  []services.SearchResult
-	Estimates []services.SearchResult
 }
 
 type ClockWidgetData struct {

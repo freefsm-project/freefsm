@@ -33,8 +33,27 @@ func navigationRecordPermission(ctx context.Context, typ string, id int64, actio
 
 func operationalLinks(ctx context.Context) []navigationLink {
 	var links []navigationLink
+	if navigationPermission(ctx, "customer.view", "A") && navigationPermission(ctx, "customer.financial.view", "A") {
+		if navigationPermission(ctx, "invoice.view", "A", "J") {
+			links = append(links, navigationLink{"/reports/invoice-aging", "Invoice Aging / Customer financial"})
+		}
+		settlement := navigationPermission(ctx, "settlement.view", "A")
+		credit := navigationPermission(ctx, "credit.view", "A")
+		switch {
+		case settlement && credit:
+			links = append(links, navigationLink{"/reports/payments-credits", "Payments/Credits"})
+		case settlement:
+			links = append(links, navigationLink{"/reports/payments-credits", "Settlement activity"})
+		case credit:
+			links = append(links, navigationLink{"/reports/payments-credits", "Current Credit"})
+		}
+	}
 	if navigationPermission(ctx, "job.view", "A", "J") {
 		links = append(links, navigationLink{"/schedule", "Schedule"})
+		links = append(links, navigationLink{"/reports/workload", "Workload"})
+	}
+	if navigationPermission(ctx, "estimate.view", "A", "J") {
+		links = append(links, navigationLink{"/reports/estimate-cohort", "Estimate creation cohort"})
 	}
 	for _, domain := range []struct {
 		name, label string
@@ -59,6 +78,35 @@ func operationalLinks(ctx context.Context) []navigationLink {
 	if navigationPermission(ctx, "lease.view", "A") || navigationPermission(ctx, "lease.billing.view", "A") {
 		links = append(links, navigationLink{"/leases", "Leases"})
 	}
+	if len(masterExportLinks(ctx)) > 0 {
+		links = append(links, navigationLink{"/exports", "CSV exports"})
+	}
+	return links
+}
+
+func masterExportLinks(ctx context.Context) []navigationLink {
+	var links []navigationLink
+	for _, entry := range []struct{ permission, view, path, label string }{
+		{"contact.export", "contact.view", "/contacts/export", "Contacts"},
+		{"location.export", "location.view", "/locations/export", "Locations"},
+		{"asset.export", "asset.view", "/assets/export", "Assets"},
+		{"project.export", "project.view", "/projects/export", "Projects"},
+		{"service_entry.export", "service_entry.view", "/service-entries/export", "Asset Service Entries"},
+		{"item.export", "item.view", "/items/export", "Item base"},
+		{"pricebook.export", "pricebook.view", "/pricebook/export", "Pricebook"},
+		{"cost.export", "cost.view", "/items/cost/export", "Item Cost"},
+	} {
+		if !navigationPermission(ctx, entry.permission, "A") || !navigationPermission(ctx, entry.view, "A") {
+			continue
+		}
+		if (entry.permission == "pricebook.export" || entry.permission == "cost.export") && !navigationPermission(ctx, "item.view", "A") {
+			continue
+		}
+		if entry.permission == "service_entry.export" && !navigationPermission(ctx, "asset.view", "A") {
+			continue
+		}
+		links = append(links, navigationLink{entry.path, entry.label})
+	}
 	return links
 }
 
@@ -76,7 +124,12 @@ func creationLinks(ctx context.Context) []navigationLink {
 }
 
 func navigationSearch(ctx context.Context) bool {
-	return len(operationalLinks(ctx)) > 0
+	req, ok := authorization.FromContext(ctx)
+	if !ok {
+		return false
+	}
+	principal, err := req.Service.Principal(ctx, req.Actor)
+	return err == nil && authorization.DiscoveryAllowed(principal)
 }
 
 func navigationDocuments(ctx context.Context) bool {

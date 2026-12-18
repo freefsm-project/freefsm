@@ -22,6 +22,8 @@ type FailureCategory string
 
 const (
 	FailureProviderKey           FailureCategory = "provider-key"
+	FailureProviderFormat        FailureCategory = "provider-credential-format"
+	FailureProviderSize          FailureCategory = "provider-credential-size"
 	FailureArchiveAuthentication FailureCategory = "archive-authentication"
 	FailureArchiveIntegrity      FailureCategory = "archive-integrity"
 	FailureArchiveFormat         FailureCategory = "archive-format"
@@ -71,6 +73,8 @@ type DiagnosticCause struct {
 
 var failureMessages = map[FailureCategory]string{
 	FailureProviderKey:           "Provider credentials require the original operator encryption keys. Restore FREEFSM_CREDENTIAL_KEYS on this host and retry archive validation.",
+	FailureProviderFormat:        "A stored provider credential has an unsupported or damaged format. Preserve the original archive, resolve the credential on the source installation and create a new backup.",
+	FailureProviderSize:          "An encrypted provider credential exceeds the 32 MiB archive limit per value. Preserve the original data and keys. Review that credential on the source installation before creating a new archive.",
 	FailureArchiveAuthentication: "Archive authentication failed. Check the archive password and upload the original encrypted file again.",
 	FailureArchiveIntegrity:      "Archive integrity verification failed. Upload a complete, unmodified backup.",
 	FailureArchiveFormat:         "The archive or database data format is invalid or unsupported. Create a fresh backup with this release.",

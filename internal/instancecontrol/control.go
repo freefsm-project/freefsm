@@ -176,14 +176,24 @@ func (c *Control) KeepClosed() error {
 func (c *Control) ClearMaintenance() error { return ErrMaintenance }
 
 func (c *Control) OperationLock() (func(), error) {
-	f, err := c.openLock("operation.lock")
+	return c.tryExclusive("operation.lock", ErrOperationBusy)
+}
+
+// ServiceLock reserves the service lifetime before startup can close admission.
+// Backup and recovery still take their own shorter operation leases.
+func (c *Control) ServiceLock() (func(), error) {
+	return c.tryExclusive("service.lock", errors.New("another service already owns this instance"))
+}
+
+func (c *Control) tryExclusive(name string, busy error) (func(), error) {
+	f, err := c.openLock(name)
 	if err != nil {
 		return nil, err
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, ErrOperationBusy
+			return nil, busy
 		}
 		return nil, err
 	}
