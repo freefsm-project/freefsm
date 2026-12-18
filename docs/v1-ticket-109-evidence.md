@@ -78,6 +78,29 @@ All 52 event traces showed the pending gates (Administrator Customer list 503, t
 
 Offline review checked receipt hashes and event traces against `t109-native-cutover-resume/ledger.jsonl` (SHA-256 `e3c7433bcc2033250ba2892ebae2e271bcb46a61fdb06f6588cd95f36211693a`) and `summary.json` (`d66d8e11c274e2a40a6956efc29f9c51a386a97f5bdcbad5ee4c808f495a5b77`). The receipts pin the paired manifest, OS-specific A binaries and `cutover.py` (`798c399de1d856c033b4fd9d07cc309ca13aa8fc200b794bc41c80e2a11e5c55`).
 
+### Populated native upgrades on the revised guardian build (AC 1–4, 10)
+
+Independent receipt checks confirmed **eight preservation passes and two unchanged refusals** across five host-originated installations on Debian and FreeBSD. Each OS/fixture pair used separate explicit and startup clones, each run twice. All eight successful pairs reached 170 ledger entries, preserved inherited timestamps and named projections (allowing additive activity), and had identical same-lane rerun captures. **All eight raw cross-mode digests differed.** These checks cover stored access, not authenticated decisions.
+
+| Fixture (one pair per OS) | Verified result |
+|---|---|
+| v0.7.0 previous-installed, 55 → 170 | Preserved business links and two Job files; both memberships pending and unassigned, 189 protected grants. |
+| File-transfer scope and title-whitespace 075 histories, 103 and 104 → 170 | Preserved Customer file bytes and ownership, transfer/chunk links, time entries and protected grants. |
+| PDF public-namespace adaptation, 168 → 170 | Preserved three payments and three allocations with nonzero totals, a reversal, Credit and application, two PDF versions, two queued Deliveries and their two events, 12 authorization audit rows and 189 protected plus 194 nonprotected grants. Startup locked the queued rows to gate dispatch; the earlier ungated host drift stands. |
+| v0.7.0 rich-v2, 55 → 55 | Both modes exited 1 twice per OS at Asset review. Captures stayed unchanged, including one archived Estimate and a different conversion-hidden Estimate. No approved mapping or successful preservation through upgrade was demonstrated for these records. |
+
+**Retained failures:** Debian `pop-linux-_9gvsk6x` failed initial sequence capture; `pop-linux-ui78390j` failed PDF restore before product execution. Fresh runs corrected capture SQL and empty-template schema handling respectively. The window did not supply a restorable RC1 source pair for this comparison.
+
+**Earlier synthetic archive window stopped at slot 0.** Debian `synthetic-linux-cjez6o9t` matched source and clone (168 ledger entries, 15 table hashes) but failed `explicit-1-product`. No stderr survived to distinguish a nonzero exit, missing success marker or failed binary recheck. Separately, offline CLI eligibility review found **no known history** at `126_list_state` missing `101_invoice_archive_effective_status` and `102_commercial_archive_readonly`. Both original recipes used this stale ledger. Direct `Migrate` tests bypass that preflight; neither startup nor conversion cycles yielded a result in that window.
+
+All 13 attempts recorded shutdown exit 0, verified closeout, empty disk directories and no guard stop. Failed attempts and pending fences remain. SHA-256: `t109-populated-replay1/ledger.jsonl` `5edc61c8d7849f586d71ebcd86ff9f79f86e720b51311b1a1fbbea68a4124aa9`; `t109-populated-replay2/ledger.jsonl` `d2e552d8696d85412acfeaa1035804be0635aafc5b5dde8d482e4aeabe0cee5c`; `t109-archive-synthetic/WINDOW.md` `18a1a6a9f4fdd57339c0b24c5778e3d30ca9a5f0a11eb9de62e60dabb388b830`.
+
+**Separate synthetic prefix-100 window: 4/4 cases passed** (`archive` and `cycles` on Debian and FreeBSD). Fresh sources applied all 144 migrations through `100_delivery_retry_receipts` without gaps and passed source preflight. The revised guardian binaries added exactly 26 entries through 126 on independent explicit and startup clones. All **16 product invocations** exited 0. Inherited ledger timestamps survived; same-lane reruns matched exactly. All 15 selected row-set hashes matched source and both modes, excluding only the new Invoice `lease_id` after verifying it was null. Full ledger timestamps differed between modes.
+
+Both recipes preserved an archived Estimate and Invoice and existing viewer grants. Convert → Revert → Convert also preserved the hidden Estimate and prior Invoice, visible replacement, reverted and active cycles, distinct issued numbers and three operation results. After each run, database probes rejected writes to archived and, where present, conversion-hidden documents. **Historical v0.7.0 rich-v2 remains blocked at Asset review**; these synthetic sources used no historical mapping or approval.
+
+An earlier post-build stop for concurrent QEMU launched no guests. All four subsequent drivers, runners, shutdown commands and offline receipt checks exited 0; no guard fired and closeout verified empty disk directories. Verified SHA-256 under `t109-archive-prefix100/`: `ledger.jsonl` `93deb49c58997f942e14cdbce273355e45ee492cde52a72255bee8055b76cea6`; `helpers/helpers.json` `c8379979f9efedb5e1cf00ff57739e6c2159a4ce21059fd73fe1d810461d6434`; `runner.py` `ff74a289382ba8dc137742c3753b11dd4e40195bf7c75cb69b22154abe1d9f69`.
+
 ## AC 5: #109 whole-instance rollback
 
 `t109-rollback.Xhmwnr` exercised the **published RC1 → frozen A → published RC1** sequence. RC1 created a linked Customer and File, produced an encrypted product backup, and was stopped. Independent cold-source captures matched. A migrated and served the installation, wrote candidate-only data, then stopped. A distinct RC1 destination with different File bytes and its own marker restored the RC1 backup. Business, settlement, history, access, file hashes and ownership links matched the RC1 source; neither later marker remained. All three old sessions were refused, a fresh RC1 login read the original Customer and File, and mail remained disabled. Session revocation is intentional; full row equality after restore is not claimed.
@@ -105,7 +128,7 @@ The earlier Debian deadline attempt and FreeBSD deadline attempts failed. These 
 | AC | Host observation | Native evidence and limits |
 |---|---|---|
 | 6 | [Stop contract](../deploy/README.md#stopping-the-service): 30 s from first signal to exit, 35 s manager allowance. Admission, stalled uploads, worker claims, startup/migration signals and stalled diagnostic writers exercised. The unmodified stalled-writer baseline did not finish as intended. | Revised build: four-load clean stops under both managers bounded from stop request; signal delivery was not timestamped. |
-| 7 | Clean exit 0, exhaustion 124 and forced SIGINT/SIGTERM 130/143 distinguished; file commit boundary and PostgreSQL-tool descendants exercised. | Revised build: clean manager and child outcomes and restart checks below. Forced and deadline controls were foreground only; durable success acknowledgments remain unverified. |
+| 7 | Clean exit 0, exhaustion 124 and forced SIGINT/SIGTERM 130/143 distinguished; file commit boundary and PostgreSQL-tool descendants exercised. | Revised build: both managers preserved acknowledged Customer and File writes and recovered interrupted Delivery work through retry. SMTP acceptance was not witnessed. Forced and deadline controls were foreground only. |
 | 8 | Interrupted restore, repeated rollback, unsupported-build recovery before migration and fencing of stale tool descendants exercised. | FreeBSD destructive interruption and recovery were later witnessed on the revised build only (below). Native unsupported-build recovery and worker ordering remain unverified. |
 | 9 | File publication rechecked authority at commit; injected audit failure rolled the mutation back. | Paired native cutovers verified authenticated denials and audit persistence. They did not exercise concurrent revocation, audit immutability or atomic rollback. |
 
@@ -201,11 +224,26 @@ All four passing foreground trials witnessed a blocked Customer write, an in-pro
 
 FreeBSD 14.5's [`daemon_terminate`](https://github.com/freebsd/freebsd-src/blob/release/14.5.0/usr.sbin/daemon/daemon.c#L813-L821) calls `exit(1)` even on clean teardown of the detached supervisor. Both observed supervisor exits of 1 are consistent with that behavior. The service child's exit 0 and rc.d's return 0 were measured separately in each trial.
 
-The checker relied on pinned guest probes for the four simultaneous loads. Both the blocked Customer write and upload lost their responses; the Customer stayed unchanged, no receipt appeared and the partial upload was removed. SMTP DATA ended without final acceptance; that Delivery remained `sending`. The eligible queued Delivery had no claim before restart and was attempted then requeued after restart. The running export had no partial publication and reached Ready after restart; an authenticated File read matched its hash.
+The checker relied on pinned guest probes for the four simultaneous loads. Both the blocked Customer write and upload lost their responses; the Customer stayed unchanged, no receipt appeared and the partial upload was removed. SMTP DATA ended without final acceptance; that Delivery remained `sending` at the last observation in these trials. The eligible queued Delivery had no claim before restart and was attempted then requeued after restart. The running export had no partial publication and reached Ready after restart; an authenticated File read matched its hash.
 
 **SHA-256:** `manager.py` `d44702a7ae524d6ca17234a7bfea63f6e91d16558558c21dbad305b417e415f7`; offline `receipt.py` `9aeb98af6a6477a7e077c8407fc64b4dc72eca6370cd25d5017f9bced192edea`. The `host-receipt.json` pins (Debian `cccecdd7f5fdd9b840840b209e961b02b563c4c5b16ba81c7b916f74b7f98485`, FreeBSD `ac4ca1ba43a2c0da67ecbfed64c7349c8c17795bb54df1cbc59619faf75c5799`) bind the services, kits, transferred manifests and result archives. Neither run triggered a guard. Both `after.json` records confirm disk-chain checks, reacquired locks, bindable ports and no residual guest process or sockets.
 
 The original Debian preflight `linux-manager-iqdy0wpk` failed parsing an `ssh-keyscan` banner comment before the driver ran. Closeout succeeded; the runner's exit 0 supplies no product verdict.
+
+**Four-load follow-up: acknowledged writes and Delivery recovery (AC 6–7).** On the same revised binaries, both drivers, runners and independent offline checkers exited 0. Stop timings start at the manager request, not signal delivery. Both sampled intake refusal before observing child exit.
+
+| Target and run | First refusal | Child exit 0 upper bound | Manager return 0 | Expiry event after lease deadline |
+|---|---:|---:|---:|---:|
+| Debian `linux-manager-m4v37b74` | 174.254 ms | ≤1.358640 s | 1.481467 s | 0.554848 s |
+| FreeBSD `freebsd-manager-_6gbdmd2` | 415.447 ms | ≤0.979117 s | 1.037933 s | 2.678314 s |
+
+The FreeBSD supervisor separately exited **1**. In both runs, the Customer update and File publication acknowledged **before blocking** retained their receipts, identities, values and hashes through restart. The later blocked update and backup upload lost their responses; the update left no receipt or change and the partial upload was removed. No partial export appeared; the export reached Ready after restart.
+
+Delivery 1 reached SMTP DATA without final acceptance. Its original attempt and live lease survived restart. After natural expiry (`lease_expired` / `ambiguous`), a distinct retry claimed and dispatched it, then requeued it on temporary failure. Delivery 2 had no claim before restart, then was attempted and requeued. **Retry proves neither SMTP acceptance nor exactly-once delivery.**
+
+Earlier Debian `linux-manager-668ciwiy` failed before a measured stop (driver and checker 1, runner 0). Three SQL connections took 1.136 s against the 1 s admission freshness limit. The revised probe used one connection. All three runs closed out without guard events; disk chains, ports, locks and absence of guest processes and sockets were checked.
+
+**SHA-256:** `t109-delivery-resume/results.md` `fde67a6d373cfa375728f3ca1d8945a3b8679c9fbf6742d49dd3d1882ff6875c` records the overlay, service and archive pins. Offline `receipt.py` `3f52d158bc970b0ea47978f29d63116ea4c36aff4bc2e53316813c5be2d71ace`; verified `host-receipt.json` pins: Debian `a9e56f2ff15eb953bf96f91475167b72a275950c9e26b07e70e2ea00a8659779`, FreeBSD `467810847d4f7a1a9e6747cec6cbbddfd9e43096748c8b2d428e246441f9a58b`.
 
 **Pinned host gate: passed.** `guardian-flags-gate.ApYrUW` verified all 2,254 archived source files; `make lint` exited **0**. Full run `corrected-full.TjcT62` used a fresh extraction of the same revised archive, the serialized gate lock, and fresh disposable PostgreSQL with race, browser, accessibility and offline-key checks enabled. The wrapper and driver both exited **0**: **2,003 roots passed, 0 failed, 10 skipped; 5,423 subtests passed, none failed or skipped; 21 packages passed, 49 had no test files.** The ten root skips were eight subprocess helpers, the PostgreSQL <16 case and the optional nginx scale test. Terminal summary SHA-256 `f95707bcd0e736983bbe84d8d7e4d60422eeee485e37b3fcc1c01876f01725a7`; restricted raw stream `98c9dfee1e66a7112886400f38692b61333c23e99ac508020d7d7829203517d2`.
 
