@@ -63,7 +63,8 @@ Domain receipts retain terminal code, stable entry identity and acceptance time
 without summaries, responsible names or Job context. An identical retry returns
 the original receipt; changed intent under the same ID conflicts. Audit/storage
 failure rolls back effect and receipt, permitting unchanged retry. Receipt lookup
-still requires current authentication and the original user/client binding;
+requires the original authenticated user/client, except for
+[same-user read-only recovery after restore](operation-receipts.md#read-only-recovery-after-restore);
 resource/grant loss does not erase nonsensitive receipt evidence. Terminal repair
 requires explicit review and a new operation ID.
 

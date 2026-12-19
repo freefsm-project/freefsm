@@ -19,7 +19,8 @@ type RetryTarget struct {
 
 type RetryReview struct {
 	RetryTarget
-	Action string `json:"action"`
+	Action               string `json:"action"`
+	CommunicationBinding string `json:"communication_binding"`
 }
 
 // ReviewRetry establishes current action authority for offline staging. It is
@@ -37,7 +38,12 @@ func (s *Service) ReviewRetry(ctx context.Context, target RetryTarget) (RetryRev
 	err := request.Service.DeliveryTransaction(ctx, request.Actor, func(tx pgx.Tx, p authorization.Principal) error {
 		d := Delivery{CompanyID: p.CompanyID}
 		var extras bool
-		err := tx.QueryRow(ctx, `SELECT document_type,document_id,coalesce(jsonb_array_length(attachment_snapshots),0)>0 FROM document_deliveries WHERE id=$1 AND company_id=$2`, target.DeliveryID, p.CompanyID).Scan(&d.DocumentType, &d.DocumentID, &extras)
+		// Outbox sequences can roll back. Bind the frozen recipient's creation
+		// identity and request, independent of mutable delivery/retry state.
+		var binding string
+		err := tx.QueryRow(ctx, `SELECT document_type,document_id,coalesce(jsonb_array_length(attachment_snapshots),0)>0,
+			encode(sha256(uuid_send(idempotency_key) || timestamptz_send(created_at) || request_fingerprint),'hex')
+			FROM document_deliveries WHERE id=$1 AND company_id=$2`, target.DeliveryID, p.CompanyID).Scan(&d.DocumentType, &d.DocumentID, &extras, &binding)
 		if err != nil {
 			return err
 		}
@@ -54,7 +60,7 @@ func (s *Service) ReviewRetry(ctx context.Context, target RetryTarget) (RetryRev
 		if err := request.Service.AuthorizeDeliveryRetry(ctx, tx, request.Actor, p.CompanyID, d.DocumentType, d.DocumentID, extras); err != nil {
 			return err
 		}
-		out = RetryReview{RetryTarget: target, Action: "delivery.retry"}
+		out = RetryReview{RetryTarget: target, Action: "delivery.retry", CommunicationBinding: binding}
 		return nil
 	})
 	if errors.Is(err, ErrNotFound) || errors.Is(err, pgx.ErrNoRows) {

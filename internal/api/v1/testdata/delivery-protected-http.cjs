@@ -40,9 +40,11 @@ const {DeliveryClient,ProtectedStore}=require('../reference/delivery-client.cjs'
      offline=true;await assert.rejects(client.stageRetry(target,delivery,'PRIVATE-RETRY-REASON'),/review_required/);offline=false;
      assert.deepEqual((await store.load()).pending,{});assert.equal(posts,0);return;
     }
-    const review=await client.reviewRetry(target,delivery),s=await store.load();
+    const {communication_binding,action,...review}=await client.reviewRetry(target,delivery),s=await store.load();
+    assert.match(communication_binding,/^[0-9a-f]{64}$/);
+    assert.equal(action,'delivery.retry');
     for(const key of ['document_id','job_id','delivery_id']){
-     const {action,...wrong}=review;wrong[key]+=1000000;
+     const wrong={...review};wrong[key]+=1000000;
      assert.equal((await transport('/delivery-retries/review','POST',wrong,{token:s.token,epoch:s.contactEpoch})).status,404);
     }
     offline=true;const id=await client.stageRetry(target,delivery,'PRIVATE-RETRY-REASON');offline=false;
@@ -64,6 +66,7 @@ const {DeliveryClient,ProtectedStore}=require('../reference/delivery-client.cjs'
    const r=await transport('/estimates/'+review.document_id+'/pdf/generate','POST',{operation_id:dependency,job_id:review.job_id,source_token:'no-longer-reviewed',depends_on:[]},{token:state.token,epoch:state.contactEpoch});assert.equal(r.status,409);
   }
   offline=true;let id=await client.stageDelivery(target,review.review_token,dependency);offline=false;
+  const creation=id;
   if(input.scenario.startsWith('retry_')){
    const receipt=(await client.submit(id)).receipt;if(input.scenario!=='retry_invalid_state'&&input.scenario!=='retry_cancelled')await control('fail');
     offline=true;await assert.rejects(client.stageRetry(target,receipt.delivery_ids[0],'PRIVATE-RETRY-REASON'),/review_required/);offline=false;
@@ -76,6 +79,27 @@ const {DeliveryClient,ProtectedStore}=require('../reference/delivery-client.cjs'
    for(const secret of ['PRIVATE-DELIVERY','private-delivery@example.test','PRIVATE-RETRY',input.token])assert(!raw.includes(Buffer.from(secret)));
   }
   const before=posts;
+  if(input.scenario==='restore_completed'){
+   const prior=(await client.submit(id)).receipt;
+   const fresh=await (await control('restore')).json();
+   await assert.rejects(client.synchronize('estimate'),/locked_review/);
+   await client.authenticate(fresh.token);
+   client=new DeliveryClient(new ProtectedStore(input.directory,store.id),transport);
+   await assert.rejects(client.view(),/locked_review/);
+   await client.synchronize('estimate');
+   const entry=(await client.view()).pending[id];
+   assert.equal(entry.receipt,undefined);
+   assert.deepEqual(entry.historicalReceipts,[prior]);
+   assert.equal(entry.state,'restore_uncertain');
+   await assert.rejects(client.discard(id),/reconciliation_required/);
+   const current=await client.reviewDelivery(target,message);
+   await assert.rejects(client.stageDelivery(target,current.review_token),/reconciliation_required/);
+   assert.deepEqual((await client.reconcile(id)).receipt,prior);
+   await client.synchronize('estimate');
+   assert.equal((await client.view()).pending[id].state,'accepted');
+   await assert.rejects(client.repairDelivery(id,current.review_token),/review_required/);
+   assert.equal(posts,1);return;
+  }
    if(input.scenario==='expiry'||input.scenario==='retry_expiry'){
    client.now=()=>Date.now()+73*3600000;
    await assert.rejects(client.view(),/authorization_lease_expired/);await assert.rejects(client.submit(id),/authorization_lease_expired/);assert.equal(posts,before);return;
@@ -116,7 +140,12 @@ const {DeliveryClient,ProtectedStore}=require('../reference/delivery-client.cjs'
    assert.equal((await client.reconcile(id)).state,'restore_uncertain');
    await client.synchronize('estimate');await client.acknowledgeUncertain(id);
     let next;
-    if(input.scenario==='retry_restore')next=await repair();
+    if(input.scenario==='retry_restore'){
+     await assert.rejects(repair(),/reconciliation_required/);
+     assert.deepEqual((await client.reconcile(creation)).receipt.delivery_ids,[original.delivery_id]);
+     await client.synchronize('estimate');
+     next=await repair();
+    }
     else {const current=await client.reviewDelivery(target,message);next=await client.repairDelivery(id,current.review_token);}
     assert.notEqual(next,id);assert.equal(posts,before);
    const repaired=await client.submit(next);

@@ -25,7 +25,7 @@ import (
 )
 
 func TestDeliveryProtectedReferenceHTTP(t *testing.T) {
-	for _, scenario := range []string{"create_lost", "retry_lost", "create_absent", "retry_absent", "dependency", "dependency_failed", "scope_receipt", "parent_loss", "retry_parent_loss", "denial", "retry_denial", "retry_invalid_state", "retry_cancelled", "revoked", "expiry", "restore", "authority_view_only", "authority_no_delivery", "authority_no_pdf", "authority_no_file", "authority_permitted", "authority_file_loss", "authority_pdf_loss", "retry_sync_denial", "retry_scope_receipt", "retry_unknown_sync_denial", "retry_expiry", "retry_renewal", "retry_session", "retry_restore"} {
+	for _, scenario := range []string{"restore_completed", "create_lost", "retry_lost", "create_absent", "retry_absent", "dependency", "dependency_failed", "scope_receipt", "parent_loss", "retry_parent_loss", "denial", "retry_denial", "retry_invalid_state", "retry_cancelled", "revoked", "expiry", "restore", "authority_view_only", "authority_no_delivery", "authority_no_pdf", "authority_no_file", "authority_permitted", "authority_file_loss", "authority_pdf_loss", "retry_sync_denial", "retry_scope_receipt", "retry_unknown_sync_denial", "retry_expiry", "retry_renewal", "retry_session", "retry_restore"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := permissionHTTPControlledMailInstanceFixture(t)
 			pool, client, web, sessions, company, admin := f.pool, f.client, f.web, f.sessions, f.company, f.admin

@@ -8,10 +8,13 @@ const {PaymentClient,ProtectedStore}=require('../reference/payment-client.cjs');
  const input=JSON.parse(fs.readFileSync(0,'utf8'));
   const store=new ProtectedStore(input.directory,input.key||randomUUID());
   if(input.cleanup){await store.destroy();assert(!fs.existsSync(input.directory+'/cache'));return;}
- let offline=false,loss=null,posts=0,invalid=false;
+ let offline=false,loss=null,posts=0,invalid=false,interruptAuthority=false;
  const calls=[];
  const transport=async(path,method='GET',body,auth)=>{
   assert(!offline);assert(!/credit|refund|reversal/.test(path));calls.push([method,path]);
+  if(interruptAuthority&&path.endsWith('/payment-methods')){
+   interruptAuthority=false;return {status:503,error:{code:'unavailable'}};
+  }
   const effect=method==='POST'&&path.endsWith('/payments');
   if(effect){posts++;assert.equal((await store.load()).pending[body.operation_id].state,'unknown');if(loss==='before'){loss=null;throw Error('lost_request');}}
   const headers={Authorization:'Bearer '+auth.token,'Content-Type':'application/json'};
@@ -142,7 +145,8 @@ const {PaymentClient,ProtectedStore}=require('../reference/payment-client.cjs');
       if(!existing){assert.equal((await client.reconcile(id)).receipt,undefined);await restart();}
       await client.synchronize();assert.equal((await client.view()).pending[id].receipt,undefined);
       await assert.rejects(client.stagePayment(target,values),/reconciliation_required/);
-      await assert.rejects(client.acknowledgeUncertain(id),/restore_reconciliation_required/);
+      if(existing)await assert.rejects(client.acknowledgeUncertain(id),/restore_reconciliation_required/);
+      else await client.acknowledgeUncertain(id); // Pre-sync miss survived restart in this epoch.
       calls.length=0;const result=await client.reconcile(id);assert.deepEqual(calls[0],['GET','/payment-operations/'+id]);assert.equal(posts,1);
       assert.deepEqual(result.historicalReceipts,[prior]);await restart();await safe();
       if(existing){assert.deepEqual(result.receipt,prior);assert.equal(result.state,terminal?'terminal':'accepted');return;}
@@ -225,7 +229,11 @@ const {PaymentClient,ProtectedStore}=require('../reference/payment-client.cjs');
      await client.acknowledgeUncertain(id);assert.equal(posts,1);
     }
     await client.synchronize();
-    if(input.scenario==='restore_completed_scope_loss')await assert.rejects(client.stagePayment(target,values),/review_required/);
+    if(input.scenario==='restore_completed_scope_loss'){
+     const safe=(await client.view()).pending[id];
+     assert.equal(safe.customer,undefined);assert.equal(safe.target,undefined);
+     await assert.rejects(client.stagePayment(target,values),/review_required/);
+    }
     else {const next=await client.stagePayment(target,values);assert.notEqual(next,id);assert.equal(posts,1);}
     // Staging never submits, and retained uncertainty is never discarded.
     if(!existing)await assert.rejects(client.discard(id),/reconciliation_required/);
@@ -235,7 +243,12 @@ const {PaymentClient,ProtectedStore}=require('../reference/payment-client.cjs');
   if(input.scenario==='restore'){
    const token=await fresh('restore');await assert.rejects(client.submit(id),/locked_review/);
    client=new PaymentClient(new ProtectedStore(input.directory,store.id),transport);
-   await client.authenticate(token);await client.synchronize();
+   await client.authenticate(token);interruptAuthority=true;
+   await assert.rejects(client.synchronize(),/synchronization_incomplete/);
+   client=new PaymentClient(new ProtectedStore(input.directory,store.id),transport);
+   await assert.rejects(client.view(),/locked_review/);
+   await client.synchronize();
+   assert.deepEqual((await client.view()).pending[id].intent,original);
    await assert.rejects(client.repairPayment(id,values),/restore_reconciliation_required/);
    assert.equal((await client.reconcile(id)).state,'restore_uncertain');await client.synchronize();
    await client.acknowledgeUncertain(id);const next=await client.repairPayment(id,values);assert.notEqual(next,id);assert.equal(posts,0);

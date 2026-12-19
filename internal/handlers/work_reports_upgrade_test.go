@@ -45,13 +45,13 @@ func TestWorkReportsEarlierSchemaUpgradePreservesCohortFactsHTTP(t *testing.T) {
 	historyCheck(t, err)
 	oldCSV := requestBody(t, web, cookie, "GET", artifact+"/download", 200)
 	tables := []string{"estimates", "invoices", "estimate_invoice_conversion_cycles", "operation_admissions", "authorization_roles", "authorization_grants", "export_jobs", "export_records"}
-	before := historyDurableRows(t, pool, tables)
+	expected := expectedAdmissionUpgrade(t, pool, historyDurableRows(t, pool, tables))
 	historyCheck(t, (&database.DB{Pool: pool}).Migrate(ctx, database.MigrationFS()))
 	historyCheck(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE name='125_service_entry_batch_receipts')`).Scan(&upgraded))
 	if !upgraded {
 		t.Fatal("fixture did not apply forward migration")
 	}
-	historyEqual(t, "forward upgrade retains identities, original created_at, both cycles, grants and old artifacts", historyDurableRows(t, pool, tables), before)
+	historyEqual(t, "forward upgrade retains identities, original created_at, both cycles, grants and old artifacts", historyDurableRows(t, pool, tables), expected)
 	var total, active int
 	historyCheck(t, pool.QueryRow(ctx, `SELECT count(*),count(*) FILTER(WHERE reverted_at IS NULL) FROM estimate_invoice_conversion_cycles WHERE estimate_id=$1`, estimate).Scan(&total, &active))
 	if total != 2 || active != 1 {

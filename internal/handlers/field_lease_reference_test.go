@@ -18,7 +18,7 @@ import (
 )
 
 func TestFieldLeaseIndicatorProtectedReferenceBrowser(t *testing.T) {
-	for _, loss := range []string{"assignment", "scope", "operational relationship"} {
+	for _, loss := range []string{"assignment", "restored assignment", "scope", "operational relationship"} {
 		t.Run(loss, func(t *testing.T) { fieldLeaseProtectedReference(t, loss) })
 	}
 }
@@ -81,7 +81,7 @@ func fieldLeaseProtectedReference(t *testing.T, loss string) {
 		if r.URL.Path == "/__fixture/revoke" {
 			var err error
 			switch loss {
-			case "assignment":
+			case "assignment", "restored assignment":
 				_, err = f.pool.Exec(ctx, `DELETE FROM job_assignments WHERE job_id=$1`, j.ID)
 			case "scope":
 				_, err = svc.SaveRole(ctx, actor, role, "Independent association reader", []authorization.Grant{{Permission: "job.view", Scope: authorization.Assigned}}, 1)
@@ -91,6 +91,14 @@ func fieldLeaseProtectedReference(t *testing.T, loss string) {
 			if err != nil {
 				t.Error(err)
 				w.WriteHeader(500)
+				return
+			}
+			if loss == "restored assignment" {
+				_, err = f.pool.Exec(ctx, `UPDATE session_instance SET epoch=gen_random_uuid(); DELETE FROM sessions`)
+				historyCheck(t, err)
+				fresh, err := f.sessions.CreateMobile(ctx, uid, "Restored indicator harness")
+				historyCheck(t, err)
+				_ = json.NewEncoder(w).Encode(map[string]string{"token": fresh})
 				return
 			}
 			w.WriteHeader(204)

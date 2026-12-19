@@ -1,9 +1,11 @@
 'use strict';
+const recovery=require('./operation-recovery.cjs');
 const {randomUUID} = require('node:crypto');
 const {CommercialClient,ProtectedStore}=require('./commercial-client.cjs');
 const clone=value=>JSON.parse(JSON.stringify(value));
 const creationOutcomes=['source_drift','forbidden','not_found','invalid_attachments','invalid_dependency','dependency_failed'];
 const retryOutcomes=['source_drift','forbidden','not_found','cancelled','invalid_state'];
+const validBinding=value=>typeof value==='string'&&/^[0-9a-f]{64}$/.test(value);
 const validReceipt=(r,id,outcomes)=>r?.operation_id===id&&(r.outcome==='accepted'?Array.isArray(r.delivery_ids)&&r.delivery_ids.length>0&&r.delivery_ids.every(n=>Number.isSafeInteger(n)&&n>0):outcomes.includes(r.outcome));
 const messageFields=['pdf_version_id','confirm_stale_pdf','to','cc','bcc','subject','text_body','html_body','extra_file_ids'];
 const messageOf=intent=>Object.fromEntries(messageFields.filter(k=>Object.hasOwn(intent,k)).map(k=>[k,clone(intent[k])]));
@@ -13,14 +15,18 @@ const messageOf=intent=>Object.fromEntries(messageFields.filter(k=>Object.hasOwn
 class DeliveryClient extends CommercialClient {
  projectionFamily(){return 'delivery';}
   retryAuthority(s){return {lease:s.lease?.id,...s.authority};}
-  hasRetryAuthority(s,capability){const current=this.retryAuthority(s);return !!s.lease?.id&&!!s.authority&&['lease','epoch','user','client'].every(k=>capability?.authority?.[k]===current[k]);}
+  hasRetryAuthority(s,capability){
+    const current=this.retryAuthority(s),review=capability?.review??capability;
+    return !!s.lease?.id&&!!s.authority&&validBinding(review?.communication_binding)&&
+      ['lease','epoch','user','client'].every(k=>capability.authority?.[k]===current[k]);
+  }
   async retryReviewIn(s,kind,doc,delivery){
     const target={document_type:kind,document_id:doc.legacy_id,job_id:doc.job_id,delivery_id:delivery};
     const r=await this.contact(s,'/delivery-retries/review','POST',target);
     if(r.status!==200)return r;
-    if(r.data?.action!=='delivery.retry'||Object.entries(target).some(([k,v])=>r.data[k]!==v))throw Error('review_mismatch');
+    if(r.data?.action!=='delivery.retry'||Object.entries(target).some(([k,v])=>r.data[k]!==v)||
+       !validBinding(r.data.communication_binding))throw Error('review_mismatch');
     const capability={review:clone(r.data),authority:this.retryAuthority(s)};
-    (doc.retryReviews??={})[delivery]=capability;
     return {...r,capability};
   }
   async reviewRetry(target,delivery){return this.transaction(async s=>{
@@ -29,6 +35,7 @@ class DeliveryClient extends CommercialClient {
     await this.policy(s);
     const r=await this.retryReviewIn(s,s.commercialKind,doc,delivery);
     if(r.status!==200){await this.withholdCache(s);throw Error(r.error?.code||'review_unavailable');}
+    (doc.retryReviews??={})[delivery]=r.capability;
     await this.persist(s);return clone(r.data);
   });}
   ownsPending(e){return ['delivery','delivery_retry'].includes(e.family)||super.ownsPending(e);}
@@ -37,7 +44,15 @@ class DeliveryClient extends CommercialClient {
       const r=await this.retryReviewIn(s,kind,current,e.intent.delivery_id);
       if(r.status===404){Object.assign(e,this.purgedOperation(e));delete e.intent;delete e.reviewed;return false;}
       if(r.status!==200){e.withheld=true;delete e.reviewed.authority;return false;}
-      if(r.data.document_id!==e.reviewed.document_id||r.data.job_id!==e.intent.job_id){Object.assign(e,this.purgedOperation(e));delete e.intent;delete e.reviewed;return false;}
+      // Restoring an older sequence can reuse even the exact parent + outbox ID.
+      // Keep receipt reconciliation available, but never cache the other message.
+      if(r.data.document_id!==e.reviewed.document_id||r.data.job_id!==e.intent.job_id||
+         r.data.communication_binding!==e.reviewed.communication_binding){
+        delete e.intent;delete e.reviewed;delete e.target;delete e.customer;
+        if(e.state!=='restore_uncertain')Object.assign(e,this.purgedOperation(e));
+        await this.persistAuthorityLoss(s);return false;
+      }
+      (current.retryReviews??={})[e.intent.delivery_id]=r.capability;
       e.reviewed.authority=r.capability.authority;return true;
     }
     if(e.family!=='delivery')return super.refreshPendingAuthority(s,e,current,kind);
@@ -47,8 +62,8 @@ class DeliveryClient extends CommercialClient {
     if(r.data?.document_id!==e.reviewed.document_id||r.data.job_id!==e.intent.job_id){Object.assign(e,this.purgedOperation(e));delete e.intent;delete e.reviewed;return false;}
     return true;
   }
-  requireDeliveryReconciled(s){
-    if(Object.values(s.pending).some(e=>['delivery','delivery_retry'].includes(e.family)&&(['unknown','unreceived'].includes(e.state)||e.state==='restore_uncertain'&&!e.reconciled)))throw Error('reconciliation_required');
+  requireDeliveryReconciled(s,submitting){
+    if(Object.values(s.pending).some(e=>e!==submitting&&['delivery','delivery_retry'].includes(e.family)&&recovery.blocksReplacement(e)))throw Error('reconciliation_required');
   }
   async reviewDelivery(target,message){return this.transaction(async s=>{
     await this.enforceOfflineAccessWindow(s);const doc=s.documents?.[target];
@@ -64,7 +79,7 @@ class DeliveryClient extends CommercialClient {
     if(!review||review.review.review_token!==reviewToken)throw Error('review_required');
     if(pdfOperation!==undefined)this.reviewedDependencies([pdfOperation]);
     const id=randomUUID();
-    s.pending[id]={family:'delivery',kind:s.commercialKind,target,customer:doc.customer_id,state:'pending',reviewed:clone(review.review),intent:{...clone(review.message),operation_id:id,job_id:doc.job_id,review_token:reviewToken,occurred_at:new Date(this.now()).toISOString(),...(pdfOperation===undefined?{}:{pdf_operation_id:pdfOperation})}};
+    s.pending[id]={family:'delivery',generation:s.lease.epoch,kind:s.commercialKind,target,customer:doc.customer_id,state:'pending',reviewed:clone(review.review),intent:{...clone(review.message),operation_id:id,job_id:doc.job_id,review_token:reviewToken,occurred_at:new Date(this.now()).toISOString(),...(pdfOperation===undefined?{}:{pdf_operation_id:pdfOperation})}};
     return id;
   }
   async stageDelivery(target,reviewToken,pdfOperation){return this.transaction(async s=>{
@@ -76,7 +91,7 @@ class DeliveryClient extends CommercialClient {
     const capability=doc.retryReviews?.[delivery];
     if(!this.hasRetryAuthority(s,capability)||capability.review.document_type!==s.commercialKind||capability.review.document_id!==doc.legacy_id||capability.review.job_id!==doc.job_id||capability.review.delivery_id!==delivery)throw Error('review_required');
     const id=randomUUID();
-    s.pending[id]={family:'delivery_retry',kind:s.commercialKind,target,customer:doc.customer_id,state:'pending',reviewed:{...clone(capability.review),authority:clone(capability.authority)},intent:{operation_id:id,document_type:s.commercialKind,document_id:doc.legacy_id,job_id:doc.job_id,delivery_id:delivery,reason,occurred_at:new Date(this.now()).toISOString()}};
+    s.pending[id]={family:'delivery_retry',generation:s.lease.epoch,kind:s.commercialKind,target,customer:doc.customer_id,state:'pending',reviewed:{...clone(capability.review),authority:clone(capability.authority)},intent:{operation_id:id,document_type:s.commercialKind,document_id:doc.legacy_id,job_id:doc.job_id,delivery_id:delivery,reason,occurred_at:new Date(this.now()).toISOString()}};
     return id;
   }
   async stageRetry(target,delivery,reason){return this.transaction(async s=>{
@@ -88,6 +103,7 @@ class DeliveryClient extends CommercialClient {
     if(!validReceipt(r,id,e.family==='delivery'?creationOutcomes:retryOutcomes))throw Error('receipt_mismatch');
     // Allowlisted receipt metadata is safe even after parent/session scope loss.
     e.receipt={operation_id:id,outcome:r.outcome,...(r.outcome==='accepted'?{delivery_ids:[...r.delivery_ids]}:{})};
+    delete e.deliveryUncertain;delete e.restoreReview;delete e.lookupMissing;delete e.reconciled;
     if(e.state!=='replaced')e.state=r.outcome==='accepted'?'accepted':'terminal';
     if(e.state==='accepted'){delete e.intent;delete e.reviewed;}
   }
@@ -102,6 +118,9 @@ class DeliveryClient extends CommercialClient {
     return this.postDeliveryIn(s,e,id);
   });}
   async postDeliveryIn(s,e,id){
+    // Explicit same-ID retry reconciles itself, never another pending send.
+    this.requireDeliveryReconciled(s,e);
+    recovery.requireUnsettledTip(s,e);
     if(e.family==='delivery_retry'&&!this.hasRetryAuthority(s,e.reviewed))throw Error('review_required');
     if(e.retryNotBefore&&this.now()<e.retryNotBefore)throw Error('retry_after_required');
     await this.policy(s);e.state='unknown';await this.persistAuthorityLoss(s);
@@ -128,15 +147,18 @@ class DeliveryClient extends CommercialClient {
   }
   async repairDelivery(id,reviewToken,pdfOperation){return this.transaction(async s=>{
     await this.enforceOfflineAccessWindow(s);const e=this.repairableDelivery(s,id,'delivery');
-    const next=this.stageDeliveryIn(s,e.target,reviewToken,pdfOperation);e.state='replaced';await this.persist(s);return next;
+    const next=this.stageDeliveryIn(s,e.target,reviewToken,pdfOperation);recovery.linkRepair(s,id,next);await this.persist(s);return next;
   });}
   async repairRetry(id,reason){return this.transaction(async s=>{
     await this.enforceOfflineAccessWindow(s);const e=this.repairableDelivery(s,id,'delivery_retry');
-    const next=this.stageRetryIn(s,e.target,e.intent.delivery_id,reason);e.state='replaced';await this.persist(s);return next;
+    const current=s.documents[e.target].retryReviews?.[e.intent.delivery_id];
+    if(current?.review.communication_binding!==e.reviewed.communication_binding)throw Error('review_required');
+    const next=this.stageRetryIn(s,e.target,e.intent.delivery_id,reason);recovery.linkRepair(s,id,next);await this.persist(s);return next;
   });}
   repairableDelivery(s,id,family){
     const e=s.pending[id],doc=s.documents?.[e?.target];
     if(e?.family!==family||!['terminal','terminal_missing','restore_uncertain'].includes(e.state)||!e.intent||e.withheld||!doc||doc.job_id!==e.intent.job_id||doc.customer_id!==e.customer||doc.legacy_id!==e.reviewed.document_id)throw Error('review_required');
+    recovery.requireUnsettledTip(s,e);
     if(e.state==='restore_uncertain'&&!e.reconciled)throw Error('restore_reconciliation_required');
     return e;
   }

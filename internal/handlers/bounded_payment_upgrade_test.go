@@ -110,7 +110,8 @@ func testInstalledPaymentUpgrade(t *testing.T, collision bool) {
 			t.Fatal(err)
 		}
 		lifecycleCall(t, apiv1.NewRouter(pool, client, sessions), token, "POST", "/invoices", fmt.Sprintf(`{"operation_id":%q,"client_id":%q,"job_id":%d,"customer_id":%d,"title":"Installed other-family effect","line_items":[]}`, op, newOperationKey(), job.ID, c.ID), 200)
-		if err := pool.QueryRow(ctx, `SELECT to_jsonb(a)::text FROM operation_admissions a WHERE operation_id=$1`, op).Scan(&bindingBefore); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT (to_jsonb(a) || jsonb_build_object('observed_epoch', s.epoch))::text
+			FROM operation_admissions a CROSS JOIN session_instance s WHERE s.singleton AND a.operation_id=$1`, op).Scan(&bindingBefore); err != nil {
 			t.Fatal(err)
 		}
 	}

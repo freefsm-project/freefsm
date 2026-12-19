@@ -43,12 +43,27 @@ test('failed filesystem purge or restore lock cannot revive old cache after rest
  for(const outcome of ['unauthorized','instance_restored','offline_disabled','forbidden']){
   const dir=mkdtempSync(join(tmpdir(),'offline-fault-')),store=new ProtectedStore(dir,randomUUID());
   try{
-   await store.create();await store.save({token:'credential',lease:{expires_at:'2999-01-01T00:00:00Z'},issuance:{id:'issuance',state:'unknown'},synced:true,restore:false,highWater:0,cache:{job:{title:'restricted'}},notes:{},pending:{operation:{job:'job',state:'unknown',intent:{field_notes:'recoverable'}}}});
-   const originalSave=store.save.bind(store);
-   store.save=async s=>{if(s.token===null)chmodSync(dir,0o500);return originalSave(s);};
    const issuanceDenial=['offline_disabled','forbidden'].includes(outcome);
+   await store.create();await store.save({
+    user:'1',accountBinding:'a'.repeat(64),token:'credential',
+    lease:issuanceDenial?null:{expires_at:'2999-01-01T00:00:00Z'},
+    issuance:{id:'issuance',state:issuanceDenial?'unknown':'accepted'},
+    synced:!issuanceDenial,restore:false,highWater:0,cache:issuanceDenial?{}:{job:{title:'restricted'}},notes:{},
+    pending:{operation:{job:'job',state:'unknown',intent:{field_notes:'recoverable'}}}
+   });
+   const originalSave=store.save.bind(store);
+   let attempted;
+   store.save=async s=>{
+    if(s.token===null){attempted=structuredClone(s);chmodSync(dir,0o500);}
+    return originalSave(s);
+   };
    const c=new OfflineNotes(store,async()=>issuanceDenial?{status:200,data:{operation_id:'issuance',code:outcome}}:{status:401,error:outcome==='instance_restored'?{code:outcome,recovery_disposition:'locked_review'}:{code:outcome,recovery_disposition:'purge'}});
    await assert.rejects(issuanceDenial?c.authenticate('credential'):c.reconcile('operation'),/protected_store_locked/,outcome);
+   const restored=outcome==='instance_restored';
+   assert.equal(attempted.restore,restored,outcome);
+   assert.deepEqual(attempted.cache,{},outcome);
+   assert.equal(attempted.pending.operation.state,restored?'locked_review':'purged',outcome);
+   assert.deepEqual(attempted.pending.operation.intent,restored?{field_notes:'recoverable'}:undefined,outcome);
    chmodSync(dir,0o700);
    await assert.rejects(new OfflineNotes(new ProtectedStore(dir,store.id),async()=>{}).view(),/store_busy/);
    assert(existsSync(join(dir,'.writer')),'failed authority write lost durable quarantine');
@@ -61,12 +76,18 @@ test('lease exact expiry, original intent, receipt before retry and restore lock
  const dir=mkdtempSync(join(tmpdir(),'offline-')), store=new ProtectedStore(dir,randomUUID());
  let now=Date.parse('2026-10-15T00:00:00Z');
  const calls=[]; let reply={status:404,error:{code:'not_found'}};
- const transport=async(path,method,body,auth)=>{calls.push({path,method,body});if(path==='/offline/policy')return {status:200,data:{enabled:true,hours:24}};if(path==='/offline/lease'&&reply.status===200)return {...reply,data:{...reply.data,code:'accepted',operation_id:auth.operation}};return reply;};
+ const transport=async(path,method,body,auth)=>{
+  calls.push({path,method,body});
+  if(path==='/offline/policy')return {status:200,data:{enabled:true,hours:24}};
+  if(path==='/capabilities')return {status:200,data:{grants:[{permission:'job.field_notes.edit',scope:'J'}]}};
+  if(path==='/offline/lease'&&reply.status===200)return {...reply,data:{...reply.data,code:'accepted',operation_id:auth.operation}};
+  return reply;
+ };
  const c=new OfflineNotes(store,transport,()=>now);
  try {
   await c.initialize();
   // Online authority is established through the transport, never by caller timestamps.
-  reply={status:200,data:{id:'lease',issued_at:new Date(now).toISOString(),expires_at:new Date(now+86400000).toISOString(),epoch:'epoch',user_id:'user'}};
+  reply={status:200,data:{id:'lease',issued_at:new Date(now).toISOString(),expires_at:new Date(now+86400000).toISOString(),epoch:'epoch',user_id:'user',account_binding:'a'.repeat(64)}};
   await c.authenticate('bearer');
   reply={status:200,data:{records:[{id:'job',title:'Job'}],removed:[],complete:true,completion_cursor:'cursor',next_page:null,purge:'none'}};
   await c.synchronize();
@@ -80,7 +101,7 @@ test('lease exact expiry, original intent, receipt before retry and restore lock
   now-=1;
   await assert.rejects(c.view(),/authorization_lease_expired/,'observed expiry must remain locked after a clock rollback');
   now+=1;
-  reply={status:200,data:{id:'renewed',issued_at:new Date(now).toISOString(),expires_at:new Date(now+86400000).toISOString(),epoch:'epoch',user_id:'user'}};
+  reply={status:200,data:{id:'renewed',issued_at:new Date(now).toISOString(),expires_at:new Date(now+86400000).toISOString(),epoch:'epoch',user_id:'user',account_binding:'a'.repeat(64)}};
   await c.authenticate('bearer');
   reply={status:200,data:{records:[{id:'job',title:'Job'}],removed:[],complete:true,completion_cursor:'renewed-cursor',next_page:null,purge:'none'}};
   await c.synchronize();
@@ -96,6 +117,18 @@ test('lease exact expiry, original intent, receipt before retry and restore lock
   await assert.rejects(c.reconcile(id),/locked_review/); await assert.rejects(c.view(),/locked_review/);
   const recovered=new OfflineNotes(new ProtectedStore(dir,store.id),transport,()=>now);
   await assert.rejects(recovered.submit(id),/locked_review/);
+  // A different archive can reuse both numeric user and resource identifiers.
+  reply={status:200,data:{id:'fresh',issued_at:new Date(now).toISOString(),expires_at:new Date(now+86400000).toISOString(),epoch:'restored',user_id:'user',account_binding:'b'.repeat(64)}};
+  await recovered.authenticate('fresh');
+  reply={status:200,data:{records:[{id:'job',title:'Job'}],removed:[],complete:true,completion_cursor:'fresh',next_page:null,purge:'none'}};
+  await recovered.synchronize();
+  assert.deepEqual((await recovered.view()).pending,{});
+  // An encrypted pre-binding store has no evidence of account ownership.
+  const legacy=await store.load();delete legacy.accountBinding;delete legacy.lease.account_binding;
+  legacy.pending[id]={job:'job',state:'pending',intent:{field_notes:'private'}};
+  await store.save(legacy);
+  await assert.rejects(recovered.view(),/locked_review/);
+  await assert.rejects(recovered.synchronize(),/authentication_required/);
   assert.equal(calls.filter(x=>x.method==='POST'&&x.path.includes('field-notes')).length,1);
  } finally { await c.logout(); rmSync(dir,{recursive:true,force:true}); }
 });

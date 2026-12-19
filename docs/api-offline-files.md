@@ -46,6 +46,10 @@ does not authorize replay against that different parent.
 
 ## Receipt-first recovery
 
+File and transfer receipt GETs require the original session in the same epoch.
+After restore, the same user may [read surviving earlier-epoch API receipts](operation-receipts.md#read-only-recovery-after-restore).
+This grants no access to transfer progress, bytes, replay or dependencies.
+
 `GET /api/v1/file-operations/{operation}` returns only safe disposition, acceptance
 time and identity after scope loss, never names, bytes, paths or comparisons.
 Accepted receipts include `effect_id`, the exact decimal-string File identity;
@@ -98,7 +102,7 @@ bytes and never resized under that UUID when discovery limits change. An explici
 `transfer-file` encountering unknown transport first queries its original receipt
 and returns `requires_synchronization`; it sends no bytes in that recovery call.
 After synchronization, an accepted operation uses authorized transfer progress,
-never write replay. Only a successful same-deployment receipt miss permits an
+never write replay. Only an ordinary same-client, same-epoch receipt miss permits an
 unchanged retry. Unavailable or malformed lookup retains unknown. Retry deadlines
 from typed errors persist across restart, including discovery/progress/verification
 failures. Terminal transport or verification failures require explicit reviewed

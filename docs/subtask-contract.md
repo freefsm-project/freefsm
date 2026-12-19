@@ -49,7 +49,9 @@ deletes or normalizes them. Role grants are not inferred, copied or auto-granted
 - `GET /api/v1/jobs/{id}/subtasks`: currently authorized active rows and history.
 - `PATCH /api/v1/jobs/{id}/subtasks/{uuid}` with
   `{"operation_id":"<uuid>","completion_revision":"<opaque uuid>","completed":true}`.
-- `GET /api/v1/subtask-operations/{operation_id}`: exact acting user/client receipt.
+- `GET /api/v1/subtask-operations/{operation_id}`: acting user/client receipt.
+  Another session of the same user can read a surviving earlier-epoch receipt
+  only through [read-only recovery after restore](operation-receipts.md#read-only-recovery-after-restore).
 
 The field API exposes completion/reopening only. Missing resources are 404; denied
 actions on visible Jobs are 403; stale revisions or changed-intent operation reuse

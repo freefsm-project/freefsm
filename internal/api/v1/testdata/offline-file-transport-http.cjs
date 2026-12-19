@@ -104,11 +104,13 @@ async function main(){
   const restored=await (await fetch(input.url+'/__fixture/restore',{method:'POST'})).json();
   r=run('transferFile',[restoredWork]);assert.equal(r.error,'locked_review');assert(!r.calls.some(c=>c.method!=='GET'));
   ok('authenticate',[restored.token]);ok('synchronize');
-  r=ok('reconcileFileTransfer',[restoredWork,restoreStart]);assert.equal(r.result.state,'unknown','restore receipt miss became permission to retry');
+  assert.equal(ok('view').result.pending[restoredWork].transport.start.state,'restore_uncertain');
+  r=ok('reconcileFileTransfer',[restoredWork,restoreStart]);assert.equal(r.result.state,'accepted');
+  assert.equal(r.result.receipt.operation_id,restoreStart);
   ok('synchronize');r=run('transferFile',[restoredWork]);assert(r.error);assert(!r.calls.some(c=>c.method!=='GET'));
   // Explicit publication reconciliation/review is still required to create any
   // replacement. A transport receipt alone never authorizes restored intent.
-  ok('reconcile',[restoredWork]);ok('synchronize');ok('acknowledgeUncertain',[restoredWork]);
+  assert.equal(ok('reconcile',[restoredWork]).result.state,'restore_uncertain');ok('synchronize');ok('acknowledgeUncertain',[restoredWork]);
   const old=ok('view').result.pending[restoredWork];
   const reviewed=ok('repairFile',[restoredWork,{object_type:old.file.object_type,object_id:old.file.object_id},[]]).result;
   assert.notEqual(reviewed,restoredWork);assert.equal(ok('transferFile',[reviewed]).result.state,'transferred_not_published');

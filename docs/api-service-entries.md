@@ -67,6 +67,8 @@ immutable revisions. Local OpenAPI 3.1 defines requests, responses and errors.
 1. Query `/service-entry-operations/{original-operation-id}` before retry. Its
    immutable disposition/effect identity remains available to the original
    authenticated user/client after target loss, without comparison text.
+   Only [read-only recovery after restore](operation-receipts.md#read-only-recovery-after-restore)
+   allows another session of that user to read a surviving earlier-epoch API receipt.
 2. Retry a nonterminal operation only with its original ID and exact intent,
    respecting retry timing. Same-intent replay cannot duplicate an accepted effect;
    changed intent under the old ID is rejected.

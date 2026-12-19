@@ -70,12 +70,28 @@ func fileTransportError(code string) error {
 }
 
 func (s *Service) FileTransportReceipt(ctx context.Context, a Actor, id string) (FileTransportReceipt, error) {
+	return s.fileTransportReceipt(ctx, a, id, false)
+}
+
+func (s *Service) LookupFileTransportReceipt(ctx context.Context, a Actor, id string) (FileTransportReceipt, error) {
+	return s.fileTransportReceipt(ctx, a, id, true)
+}
+
+func (s *Service) fileTransportReceipt(ctx context.Context, a Actor, id string, readOnly bool) (FileTransportReceipt, error) {
 	r := FileTransportReceipt{OperationID: id}
 	if _, err := uuid.Parse(id); err != nil {
 		return r, ErrNotFound
 	}
 	err := s.transaction(ctx, a, false, func(tx pgx.Tx, p Principal) error {
-		err := tx.QueryRow(ctx, `SELECT transfer_id,code,accepted_at FROM file_transport_receipts WHERE operation_id=$1 AND user_id=$2 AND client_key=$3`, id, a.UserID, a.Channel+":"+a.SessionHash).Scan(&r.TransferID, &r.Code, &r.AcceptedAt)
+		clientKey := operationClientKey(a)
+		var err error
+		if readOnly {
+			clientKey, err = receiptClientKey(ctx, tx, a, id)
+			if err != nil {
+				return err
+			}
+		}
+		err = tx.QueryRow(ctx, `SELECT transfer_id,code,accepted_at FROM file_transport_receipts WHERE operation_id=$1 AND user_id=$2 AND client_key=$3`, id, a.UserID, clientKey).Scan(&r.TransferID, &r.Code, &r.AcceptedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}

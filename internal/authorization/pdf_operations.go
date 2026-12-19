@@ -54,10 +54,10 @@ func (s *Service) ReviewedPDFSource(ctx context.Context, a Actor, kind string, i
 	return source, job, err
 }
 
-func pdfReceipt(ctx context.Context, tx pgx.Tx, a Actor, id string) (PDFReceipt, error) {
+func pdfReceipt(ctx context.Context, tx pgx.Tx, a Actor, id, clientKey string) (PDFReceipt, error) {
 	var receipt PDFReceipt
 	var raw []byte
-	err := tx.QueryRow(ctx, `SELECT receipt FROM pdf_operations WHERE operation_id=$1 AND user_id=$2 AND client_key=$3`, id, a.UserID, operationClientKey(a)).Scan(&raw)
+	err := tx.QueryRow(ctx, `SELECT receipt FROM pdf_operations WHERE operation_id=$1 AND user_id=$2 AND client_key=$3`, id, a.UserID, clientKey).Scan(&raw)
 	if err == pgx.ErrNoRows {
 		return receipt, ErrNotFound
 	}
@@ -74,8 +74,11 @@ func (s *Service) PDFOperationReceipt(ctx context.Context, a Actor, id string) (
 		return receipt, ErrNotFound
 	}
 	err := s.transaction(ctx, a, false, func(tx pgx.Tx, _ Principal) error {
-		var err error
-		receipt, err = pdfReceipt(ctx, tx, a, id)
+		clientKey, err := receiptClientKey(ctx, tx, a, id)
+		if err != nil {
+			return err
+		}
+		receipt, err = pdfReceipt(ctx, tx, a, id, clientKey)
 		return err
 	})
 	return receipt, err
@@ -101,7 +104,7 @@ func (s *Service) GenerateReviewedPDF(ctx context.Context, a Actor, kind string,
 		if err := admitOperation(ctx, tx, a, in.OperationID, kind+".pdf.generate", map[string]any{"document_id": id, "intent": in}); err != nil {
 			return err
 		}
-		prior, err := pdfReceipt(ctx, tx, a, in.OperationID)
+		prior, err := pdfReceipt(ctx, tx, a, in.OperationID, operationClientKey(a))
 		if err == nil {
 			r = prior
 			return nil

@@ -192,7 +192,7 @@ func (h *handler) fileTransportReceipt(w http.ResponseWriter, r *http.Request) {
 		fileError(w, authorization.ErrForbidden)
 		return
 	}
-	out, err := req.Service.FileTransportReceipt(r.Context(), req.Actor, chi.URLParam(r, "operation"))
+	out, err := req.Service.LookupFileTransportReceipt(r.Context(), req.Actor, chi.URLParam(r, "operation"))
 	if err != nil {
 		fileError(w, err)
 		return
@@ -207,7 +207,7 @@ func (h *handler) fileOperationReceipt(w http.ResponseWriter, r *http.Request) {
 		fileError(w, authorization.ErrForbidden)
 		return
 	}
-	out, err := req.Service.FileReceipt(r.Context(), req.Actor, chi.URLParam(r, "operation"))
+	out, err := req.Service.LookupFileReceipt(r.Context(), req.Actor, chi.URLParam(r, "operation"))
 	if err != nil {
 		fileError(w, err)
 		return

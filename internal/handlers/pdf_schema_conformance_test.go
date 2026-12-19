@@ -70,6 +70,7 @@ func TestPDFServedSchemaConformanceHTTP(t *testing.T) {
 			return value.(map[string]any)
 		}
 		var operation map[string]any
+		var responsePointer string
 		for template, item := range spec["paths"].(map[string]any) {
 			parts, actual := strings.Split(template, "/"), strings.Split(r.URL.Path, "/")
 			if len(parts) != len(actual) {
@@ -83,10 +84,13 @@ func TestPDFServedSchemaConformanceHTTP(t *testing.T) {
 				continue
 			}
 			definition := item.(map[string]any)
+			itemPointer := "#/paths/" + strings.ReplaceAll(template, "/", "~1")
 			if ref, ok := definition["$ref"].(string); ok {
 				definition = resolve(ref)
+				itemPointer = ref
 			}
 			operation = definition[strings.ToLower(method)].(map[string]any)
+			responsePointer = itemPointer + "/" + strings.ToLower(method) + "/responses/" + fmt.Sprint(status)
 			break
 		}
 		if operation == nil {
@@ -98,13 +102,21 @@ func TestPDFServedSchemaConformanceHTTP(t *testing.T) {
 		}
 		if ref, ok := response["$ref"].(string); ok {
 			response = resolve(ref)
+			responsePointer = ref
 		}
 		media := "application/json"
 		if schema == "binary" {
 			media = "application/pdf"
 		}
 		wireSchema := response["content"].(map[string]any)[media].(map[string]any)["schema"].(map[string]any)
-		if schema != "binary" && wireSchema["$ref"] != "#/components/schemas/"+schema {
+		wantRef := "#/components/schemas/" + schema
+		wired := wireSchema["$ref"] == wantRef
+		allOf, _ := wireSchema["allOf"].([]any)
+		for _, part := range allOf {
+			branch, _ := part.(map[string]any)
+			wired = wired || branch["$ref"] == wantRef
+		}
+		if schema != "binary" && !wired {
 			t.Fatalf("response schema not wired: %v", wireSchema)
 		}
 		if method == "POST" && status == 200 {
@@ -121,7 +133,10 @@ func TestPDFServedSchemaConformanceHTTP(t *testing.T) {
 		}
 		var value map[string]any
 		historyCheck(t, json.Unmarshal(w.Body.Bytes(), &value))
-		validate(schema, value, true)
+		// Compile the entire wire schema so allOf refinements also apply.
+		responseSchema, err := compiler.Compile(resource + responsePointer + "/content/application~1json/schema")
+		historyCheck(t, err)
+		historyCheck(t, responseSchema.Validate(value))
 		return value
 	}
 	path := fmt.Sprintf("/invoices/%d/pdf", invoice.ID)

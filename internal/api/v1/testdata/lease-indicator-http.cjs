@@ -172,8 +172,15 @@ const {FieldLeaseClient,ProtectedStore}=require('../reference/lease-indicator-cl
      await assert.rejects(restarted.view(),/store_busy/);
      await assert.rejects(restarted.synchronize(true),/store_busy/);
    }finally{disk.rename=rename;await faultStore.destroy();}
-   await fetch(input.url+'/__fixture/revoke',{method:'POST'});
+  const revoked=await fetch(input.url+'/__fixture/revoke',{method:'POST'});
+  if(revoked.status===200){
+   await assert.rejects(client.synchronize(),/locked_review/);
+   await assert.rejects(client.leaseIndicator(job,input.asset),/locked_review/);
+   await client.authenticate((await revoked.json()).token);
+   await assert.rejects(client.view(),/locked_review/);
+  }
   await client.synchronize();
+  if(revoked.status===200)assert(!(await client.view()).cache[job]);
   assert.equal((await client.leaseIndicator(job,input.asset)).value,'Unavailable');
   assert(!JSON.stringify(await store.load()).includes('lease_indicators'));
  }finally{await store.destroy();}

@@ -14,7 +14,7 @@ class DocumentCreationClient extends OfflineFieldClient {
  ownsPending(e){return e.family==='document.create'||super.ownsPending(e);}
  async purge(s,issuance=null){delete s.items;delete s.itemCursor;return super.purge(s,issuance);}
  async withholdCache(s){s.items={};s.itemCursor=null;return super.withholdCache(s);}
- purgeSensitiveOperation(e){super.purgeSensitiveOperation(e);delete e.reviewedInputs;delete e.items;}
+ purgeSensitiveOperation(e){super.purgeSensitiveOperation(e);delete e.reviewedInputs;delete e.items;delete e.repairAnchor;}
  async synchronize(delta=false){return this.transaction(async s=>{
   if(delta){await this.enforceOfflineAccessWindow(s);if(!s.syncCursor)throw Error('synchronization_incomplete');}
   await this.policy(s);
@@ -31,19 +31,30 @@ class DocumentCreationClient extends OfflineFieldClient {
   const itemPage=canReadItems?await this.pages(s,'/sync/items',itemCursor,items):{records:{},cursor:null};
   const catalog={};
   for(const [id,item]of Object.entries(itemPage.records))catalog[id]=Object.fromEntries(itemFields.filter(k=>Object.hasOwn(item,k)).map(k=>[k,item[k]]));
+  await this.refreshJobAuthority(s,jobPage.records,capabilities.data.grants);
   for(const e of Object.values(s.pending)){
-   if(e.job&&!jobPage.records[e.job])this.purgeSensitiveOperation(e);
-   else if(e.job&&e.family!=='document.create'&&!this.pendingTargetVisible(e,jobPage.records))this.purgeSensitiveOperation(e);
-   else if(e.family==='document.create'&&e.intent){
+   if(e.family==='document.create'&&(e.intent||e.repairAnchor)){
     const inputs=jobPage.records[e.job]?.document_creation?.[e.kind];
-    if(!inputs?.can_create||inputs.customer_id!==e.intent.customer_id)this.purgeSensitiveOperation(e);
-    else {
-     e.withheld=e.items?.some(item=>!Object.values(catalog).some(current=>current.id===item.id&&current.legacy_id===item.legacy_id&&typeof current.unit_price==='string'))||false;
-     if(s.restore&&!['replaced','purged'].includes(e.state))e.state='restore_uncertain';
+    const anchor=e.intent||e.repairAnchor;
+    if(!inputs?.can_create||inputs.job_id!==anchor.job_id||inputs.customer_id!==anchor.customer_id){this.purgeSensitiveOperation(e);continue;}
+    if(!e.intent)continue;
+    const definitions=new Set(inputs.definitions.map(d=>d.id));
+    const lostField=e.intent.custom_fields.some(v=>!definitions.has(v.definition_id));
+    const lostItem=e.items.some(item=>catalog[item.id]?.legacy_id!==item.legacy_id||typeof catalog[item.id].unit_price!=='string');
+    if(lostField||lostItem){
+     // An already rejected creation can still be repaired from scratch on
+     // this same authorized parent. Never retain or replay the old capture.
+     if(e.state==='terminal'){
+      e.repairAnchor={job_id:inputs.job_id,customer_id:inputs.customer_id};
+      delete e.intent;delete e.reviewedInputs;delete e.items;
+     }else this.purgeSensitiveOperation(e);
+    }else{
+     delete e.withheld;
+     e.reviewedInputs.definitions=e.reviewedInputs.definitions.filter(d=>definitions.has(d.id));
     }
-   }else if(s.restore&&!['replaced','purged'].includes(e.state))e.state='restore_uncertain';
+   }
   }
-  s.cache=jobPage.records;s.syncCursor=jobPage.cursor;s.items=catalog;s.itemCursor=itemPage.cursor;s.synced=true;s.restore=false;
+  s.cache=jobPage.records;s.syncCursor=jobPage.cursor;s.items=catalog;s.itemCursor=itemPage.cursor;this.completeSynchronization(s);
   await this.persistAuthorityLoss(s);return {state:'synchronized',count:Object.keys(s.cache).length};
  });}
  async view(){return this.transaction(async s=>{
@@ -88,9 +99,10 @@ class DocumentCreationClient extends OfflineFieldClient {
  async stageCreation(kind,job,reviewed){return this.transaction(async s=>{await this.enforceOfflineAccessWindow(s);const id=this.stageCreationIn(s,kind,job,reviewed);await this.persist(s);return id;});}
  async repairCreation(id,reviewed){return this.transaction(async s=>{
   await this.enforceOfflineAccessWindow(s);const e=s.pending[id];
-  if(e?.family!=='document.create'||!['terminal','restore_uncertain'].includes(e.state)||!e.intent)throw Error('review_required');
+  const anchor=e?.intent||e?.repairAnchor;
+  if(e?.family!=='document.create'||!['terminal','restore_uncertain'].includes(e.state)||!anchor)throw Error('review_required');
   if(e.state==='restore_uncertain'&&!e.reconciled)throw Error('restore_reconciliation_required');
-  if(reviewed?.job_id!==e.intent.job_id||reviewed.customer_id!==e.intent.customer_id)throw Error('review_required');
+  if(reviewed?.job_id!==anchor.job_id||reviewed.customer_id!==anchor.customer_id)throw Error('review_required');
   const next=this.stageCreationIn(s,e.kind,e.job,reviewed);e.state='replaced';await this.persist(s);return next;
  });}
  receiptPath(e,id){return e.family==='document.create'?'/commercial-operations/'+encodeURIComponent(id):super.receiptPath(e,id);}
@@ -114,7 +126,7 @@ class DocumentCreationClient extends OfflineFieldClient {
  }
  async submitCreation(id){return this.transaction(async s=>{
   await this.enforceOfflineAccessWindow(s);const e=s.pending[id];
-  if(e?.family!=='document.create'||e.state!=='pending'||!e.intent)throw Error('reconciliation_or_review_required');
+  if(e?.family!=='document.create'||e.state!=='pending'||!e.intent||e.withheld)throw Error('reconciliation_or_review_required');
   if(e.retryNotBefore&&this.now()<e.retryNotBefore)throw Error('retry_after_required');
   await this.policy(s);e.state='unknown';await this.persist(s);
   const r=await this.contact(s,'/'+e.kind+'s','POST',e.intent);

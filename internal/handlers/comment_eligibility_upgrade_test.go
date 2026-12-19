@@ -91,27 +91,29 @@ func TestCommentSyncEligibilityInstalledUpgradeHTTP(t *testing.T) {
 		}
 		entries = append(entries, installed{op, body, batch, id, receipt})
 	}
-	snapshot := func() string {
+	snapshot := func(beforeUpgrade bool) string {
 		t.Helper()
 		var value string
 		if err := pool.QueryRow(ctx, `SELECT jsonb_build_object(
 		 'jobs',(SELECT jsonb_agg(to_jsonb(j) ORDER BY id) FROM jobs j),
 		 'comments',(SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM comments c),
 		 'receipts',(SELECT jsonb_agg(to_jsonb(r) ORDER BY operation_id) FROM comment_operation_receipts r),
-		 'admissions',(SELECT jsonb_agg(to_jsonb(a) ORDER BY operation_id) FROM operation_admissions a),
+		 'admissions',(SELECT jsonb_agg(CASE WHEN $1 THEN
+			to_jsonb(a) || jsonb_build_object('observed_epoch', (SELECT epoch FROM session_instance WHERE singleton))
+			ELSE to_jsonb(a) END ORDER BY operation_id) FROM operation_admissions a),
 		 'aliases',(SELECT jsonb_agg(to_jsonb(i) ORDER BY resource_type,installed_id) FROM job_sync_identities i),
 		 'grants',(SELECT jsonb_agg(to_jsonb(g) ORDER BY role_id,permission,scope) FROM authorization_grants g),
-		 'audit',(SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM authorization_audit a))::text`).Scan(&value); err != nil {
+		 'audit',(SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM authorization_audit a))::text`, beforeUpgrade).Scan(&value); err != nil {
 			t.Fatal(err)
 		}
 		return value
 	}
-	before := snapshot()
+	before := snapshot(true)
 	db := &database.DB{Pool: pool}
 	if err := db.Migrate(ctx, database.MigrationFS()); err != nil {
 		t.Fatal(err)
 	}
-	if got := snapshot(); got != before {
+	if got := snapshot(false); got != before {
 		t.Fatal("eligibility upgrade rewrote installed facts, identifiers, grants or bindings")
 	}
 	var baseline string

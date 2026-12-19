@@ -78,10 +78,10 @@ func TestDiscoveryPopulatedUpgradePreservesHTTPHistory(t *testing.T) {
 		out["sequences"] = sequences
 		return out
 	}
-	before := snapshot()
+	expected := expectedAdmissionUpgrade(t, pool, snapshot())
 	for range 2 {
 		historyCheck(t, (&database.DB{Pool: pool}).Migrate(ctx, database.MigrationFS()))
-		discoveryEqual(t, snapshot(), before)
+		discoveryEqual(t, snapshot(), expected)
 	}
 	// The upgraded production route can read the archived source but never
 	// exposes the reverted Invoice tombstone.
