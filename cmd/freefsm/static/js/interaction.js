@@ -35,11 +35,14 @@
   const pushState = history.pushState.bind(history);
   const replaceState = history.replaceState.bind(history);
   replaceState({ ...history.state, freefsmPosition: position }, '');
-  history.pushState = (state, title, url) => { position++; pushState({ ...state, freefsmPosition: position }, title, url); };
-  history.replaceState = (state, title, url) => replaceState({ ...state, freefsmPosition: position }, title, url);
+  history.pushState = (state, title, url) => { cancelRestore(); position++; pushState({ ...state, freefsmPosition: position }, title, url); };
+  history.replaceState = (state, title, url) => {
+    const previous = location.href;
+    replaceState({ ...state, freefsmPosition: position }, title, url);
+    if (location.href !== previous) cancelRestore();
+  };
   let undoBack;
   let changingPage = false;
-  let returnedScroll;
   let readSequence = 0;
   const readRequests = new WeakMap();
   const isListRead = detail => {
@@ -48,8 +51,8 @@
     catch (_) { return false; }
   };
   let preferenceRequest;
-  try { returnedScroll = JSON.parse(sessionStorage.getItem('freefsm-return')); } catch (_) {}
   window.addEventListener('popstate', e => {
+    cancelRestore();
     if (undoBack) {
       e.stopImmediatePropagation();
       const proceed = undoBack; undoBack = null;
@@ -76,24 +79,70 @@
     location.reload();
   }, true);
   const scrollKey = () => 'freefsm-scroll:' + location.pathname + location.search;
+  function storedScroll() {
+    try { return JSON.parse(sessionStorage.getItem(scrollKey())); } catch (_) { return null; }
+  }
+  // Capture both kinds of return before pageshow, so early input can also
+  // cancel native Back restoration while the document is still loading.
+  let returnedScroll;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem('freefsm-return'));
+    if (saved?.url === location.pathname + location.search) returnedScroll = saved.scroll;
+    else if (performance.getEntriesByType('navigation')[0]?.type === 'back_forward') returnedScroll = storedScroll();
+  } catch (_) { /* Storage can be disabled. */ }
+  let pendingRestore;
+  function cancelRestore() {
+    returnedScroll = null;
+    pendingRestore?.();
+  }
+  for (const event of ['pointerdown', 'touchstart', 'wheel', 'keydown', 'click', 'input', 'submit']) {
+    window.addEventListener(event, cancelRestore, { capture: true, passive: true });
+  }
   function rememberScroll() {
-    if (changingPage) return;
+    if (changingPage || returnedScroll || pendingRestore) return;
     try { sessionStorage.setItem(scrollKey(), JSON.stringify({ x: scrollX, y: scrollY })); } catch (_) { /* Storage can be disabled. */ }
   }
-  function restoreScroll() {
-    try { const p = JSON.parse(sessionStorage.getItem(scrollKey())); if (p) scrollTo(p.x, p.y); } catch (_) { /* No persisted records or input. */ }
+  function restoreScroll(saved) {
+    if (!saved || !Number.isFinite(saved.x) || !Number.isFinite(saved.y)) return;
+    pendingRestore?.();
+    // Activity and other independently loaded widgets can make a saved
+    // position unreachable on the first frame. Keep the original coordinates
+    // through that clamp, then retry once when the document is tall enough.
+    const root = document.scrollingElement;
+    const growth = new ResizeObserver(() => {
+      if (root.scrollHeight - root.clientHeight + 1 >= saved.y &&
+          root.scrollWidth - root.clientWidth + 1 >= saved.x) {
+        scrollTo(saved.x, saved.y);
+        finish();
+      }
+    });
+    const frame = requestAnimationFrame(() => {
+      scrollTo(saved.x, saved.y);
+      if (Math.abs(scrollY - saved.y) <= 1 && Math.abs(scrollX - saved.x) <= 1) finish();
+      else growth.observe(document.body);
+    });
+    const deadline = setTimeout(finish, 5000);
+    function finish() {
+      cancelAnimationFrame(frame);
+      growth.disconnect();
+      clearTimeout(deadline);
+      pendingRestore = null;
+    }
+    pendingRestore = finish;
   }
   window.addEventListener('scroll', rememberScroll, { passive: true });
   window.addEventListener('pageshow', e => {
     if (e.persisted) { document.querySelector('.main-content')?.replaceChildren(); location.reload(); return; }
     try { sessionStorage.removeItem('freefsm-return'); } catch (_) {}
-    if (returnedScroll?.url === location.pathname + location.search && returnedScroll.scroll) {
-      const saved = returnedScroll.scroll;
-      requestAnimationFrame(() => { scrollTo(saved.x,saved.y); returnedScroll = null; changingPage = false; });
-    } else if (performance.getEntriesByType('navigation')[0]?.type === 'back_forward') requestAnimationFrame(restoreScroll);
+    restoreScroll(returnedScroll);
+    returnedScroll = null;
   });
-  window.addEventListener('pagehide', () => { document.querySelector('.main-content')?.replaceChildren(); });
-  document.addEventListener('htmx:historyRestore', restoreScroll);
+  window.addEventListener('pagehide', () => {
+    cancelRestore();
+    changingPage = true;
+    document.querySelector('.main-content')?.replaceChildren();
+  });
+  document.addEventListener('htmx:historyRestore', () => restoreScroll(storedScroll()));
   const editable = form => ((form.getAttribute('method') || 'get').toLowerCase() === 'post' || form.hasAttribute('hx-post')) && form.querySelector('input:not([type=hidden]),textarea,select');
   const credentialAction = path => /^\/(login|logout|change-password|forgot-password|reset-password|accept-invite|setup|sessions|pair|users\/\d+\/sessions)(\/|$)/.test(new URL(path,location.href).pathname);
   const snapshot = form => JSON.stringify([...new FormData(form)].filter(([key]) => !['csrf_token', 'operation_id', 'save_action_id', 'save_history'].includes(key)).map(([k,v]) => [k, v instanceof File ? (v.name ? `${v.name}:${v.size}:${v.lastModified}` : '') : v]));
@@ -443,16 +492,23 @@
     dialog.querySelector('[data-discard]').onclick = () => { leaving = true; dialog.close(); dialog.remove(); proceed(); };
     dialog.showModal(); dialog.querySelector('[data-stay]').focus();
   }
+  // HTMX can restore the sidebar class during settle, after the new Menu
+  // button has already been activated. Reconcile without moving focus again.
+  function syncMenu(sidebar, button) {
+    const open = button.getAttribute('aria-expanded') === 'true';
+    sidebar.classList.toggle('open', open);
+    sidebar.inert = mobile.matches && !open;
+    document.querySelector('.main-content').inert = mobile.matches && open;
+  }
   window.freefsmMenu = function(open) {
     const sidebar = document.getElementById('sidebar');
     const button = document.querySelector('.hamburger');
     if (!sidebar || !button) return;
-    open = open === undefined ? !sidebar.classList.contains('open') : open;
-    sidebar.classList.toggle('open', open);
-    sidebar.inert = mobile.matches && !open;
+    if (open === undefined) open = button.getAttribute('aria-expanded') !== 'true';
+    if (open) menuFocus = document.activeElement;
     button.setAttribute('aria-expanded', String(open));
-    document.querySelector('.main-content').inert = mobile.matches && open;
-    if (open) { menuFocus = document.activeElement; sidebar.querySelector('input, a, button').focus(); }
+    syncMenu(sidebar, button);
+    if (open) sidebar.querySelector('input, a, button').focus();
     else if (menuFocus?.isConnected) { menuFocus.focus(); menuFocus = null; }
   };
   function init(event) {
@@ -464,11 +520,12 @@
       saveListPreference(preference);
     }
     leaving = false;
-    changingPage = !!returnedScroll;
+    changingPage = false;
     applyTheme();
     for (const [id,action] of actions) if (!action.owner?.isConnected && !['pending','unknown','review'].includes(action.state)) actions.delete(id);
     const sidebar = document.getElementById('sidebar');
-    if (sidebar) sidebar.inert = mobile.matches && !sidebar.classList.contains('open');
+    const menuButton = document.querySelector('.hamburger');
+    if (sidebar && menuButton) syncMenu(sidebar, menuButton);
     const navigation = [...document.querySelectorAll('#sidebar a')].map(a => ({a,path:new URL(a.href).pathname}));
     const matching = navigation.filter(({path}) => location.pathname === path || (!['/','/settings'].includes(path) && location.pathname.startsWith(path + '/')));
     const currentPath = matching.sort((a,b)=>b.path.length-a.path.length)[0]?.path;
@@ -678,10 +735,14 @@
     }
   });
   document.addEventListener('htmx:beforeRequest', e => {
-    if (e.detail.target === document.body) { rememberScroll(); changingPage = true; }
+    const listRead = isListRead(e.detail);
+    if (e.detail.target === document.body || listRead) {
+      cancelRestore();
+      rememberScroll();
+      changingPage = true;
+    }
     if (e.detail.requestConfig.verb === 'get') {
-      if (isListRead(e.detail)) {
-        rememberScroll(); changingPage = true;
+      if (listRead) {
         readRequests.set(e.detail.xhr, ++readSequence);
         preferenceRequest?.abort();
       }

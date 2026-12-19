@@ -1,6 +1,52 @@
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright-core');
 
+// Keep the real boosted navigation and authorized list reload. Only the
+// independently loaded Activity widget controls how far the page can scroll.
+async function delayedActivityReturn(page, list, interrupt = false) {
+  const activity = '**/customers/activity';
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  let returning = false;
+  await page.route(activity, async route => {
+    if (returning) await pending;
+    await route.fulfill({contentType:'text/html', body:
+      '<div style="height:1600px"></div><a href="/preferences">Activity destination</a>'});
+  });
+  try {
+    await page.goto(list);
+    const link = page.getByRole('link',{name:'Activity destination'});
+    await link.scrollIntoViewIfNeeded();
+    const saved = await page.evaluate(()=>scrollY);
+    await link.click();
+    await page.waitForURL('**/preferences');
+    returning = true;
+    await Promise.all([page.waitForRequest(activity), page.goBack()]);
+    await page.waitForLoadState();
+    const frames = () => page.evaluate(()=>new Promise(resolve =>
+      requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(scrollY)))));
+    const clamped = await frames();
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollHeight-innerHeight) < saved,
+      'the first Back frame cannot reach the saved offset');
+    if (interrupt) {
+      assert.ok(clamped > 0, 'Home can move away from the initial clamp');
+      await page.keyboard.press('Home');
+      await page.waitForFunction(()=>scrollY===0);
+    }
+    release();
+    await link.waitFor();
+    if (interrupt) {
+      assert.equal(await frames(),0,'late Activity must not override user scrolling');
+    } else {
+      await page.waitForFunction(y=>Math.abs(scrollY-y)<2,saved,{timeout:3000});
+      assert.ok(Math.abs(await frames()-saved)<2,'Back restores after late Activity growth');
+    }
+  } finally {
+    release();
+    await page.unroute(activity);
+  }
+}
+
 (async () => {
   const [base, workflowCookie, readerCookie, adminCookie, roleID, profile] = process.argv.slice(2);
   const context = await chromium.launchPersistentContext(profile, {
@@ -27,8 +73,39 @@ const { chromium } = require('playwright-core');
       await page.locator(`#sidebar a[href="/settings/statuses/${type}"]`).click();
       await page.waitForURL(base+'/settings/statuses/'+type);
       assert.equal(await page.locator(`#sidebar a[href="/settings/statuses/${type}"]`).getAttribute('aria-current'),'page');
+      if (type === 'job') {
+        // Exercise the new dashboard button before HTMX restores the sidebar's class.
+        await page.evaluate(() => {
+          document.addEventListener('htmx:afterSwap', () => {
+            const menu = document.querySelector('button[aria-label="Menu"]');
+            menu.focus();
+            menu.click();
+            document.addEventListener('htmx:afterSettle', () => {
+              window.dashboardSettled = true;
+            }, {once:true});
+          }, {once:true});
+        });
+      }
       await page.locator('.status-settings-back').click();
       await page.waitForURL(base+'/');
+      if (type === 'job') {
+        await page.waitForFunction(() => window.dashboardSettled);
+        const menuState = () => page.evaluate(() => {
+          const sidebar = document.querySelector('#sidebar');
+          const button = document.querySelector('button[aria-label="Menu"]');
+          return {
+            expanded: button.getAttribute('aria-expanded'),
+            sidebarInert: sidebar.inert,
+            contentInert: document.querySelector('.main-content').inert,
+            focus: sidebar.contains(document.activeElement) ? 'sidebar' :
+              document.activeElement === button ? 'button' : 'elsewhere'
+          };
+        });
+        assert.deepEqual(await menuState(), {expanded:'true',sidebarInert:false,contentInert:true,focus:'sidebar'});
+        await page.locator('#sidebar a[href="/settings/statuses/project"]').click({trial:true});
+        await page.keyboard.press('Escape');
+        assert.deepEqual(await menuState(), {expanded:'false',sidebarInert:true,contentInert:false,focus:'button'});
+      }
     }
     await page.goto(base+'/settings/statuses/job');
     await page.getByRole('button',{name:'Create Custom Status',exact:true}).click();
@@ -51,6 +128,8 @@ const { chromium } = require('playwright-core');
       assert.equal(await page.locator(`#sidebar a[href="${path}"]`).getAttribute('aria-current'),'page');
     }
     const list = base+'/customers?search=Navigation&sort=name_desc&per_page=25&page=2';
+    await delayedActivityReturn(page, list);
+    await delayedActivityReturn(page, list, true);
     await page.goto(list);
     const customerState = {page:'2',per_page:'25',q:'',search:'Navigation',sort:'name_desc'};
     await expectCollection('/customers',customerState);
