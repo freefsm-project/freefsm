@@ -1,13 +1,13 @@
 'use strict';
 const {randomUUID,createHash}=require('node:crypto');
 const {ProtectedStore}=require('./protected-store.cjs');
-const paymentRecovery=require('./payment-recovery.cjs');
+const recovery=require('./operation-recovery.cjs');
 const clone=x=>JSON.parse(JSON.stringify(x));
 const clientIdentity=token=>token?createHash('sha256').update(token).digest('hex'):null;
 // Only this envelope survives projection invalidation. Every other top-level
 // field belongs to the active adapter's disposable projection, including future
 // fields. Pending work has its own domain-specific recovery policy.
-const envelope=()=>({version:1,server:null,workflow:null,user:null,token:null,lease:null,authority:null,contactEpoch:null,issuance:null,leaseLocked:false,pending:{},restore:false,highWater:0});
+const envelope=()=>({version:1,server:null,workflow:null,user:null,accountBinding:null,historyEpoch:null,token:null,lease:null,authority:null,contactEpoch:null,issuance:null,leaseLocked:false,pending:{},restore:false,highWater:0});
 const envelopeFields=new Set(Object.keys(envelope()));
 const emptyProjection=()=>({cache:{},notes:{},clocks:{},clockJobs:{},clockCapabilities:null,clockLease:null,clockIssuance:null,syncCursor:null,clockCursor:null,synced:false});
 const fresh=()=>({...envelope(),...emptyProjection()});
@@ -19,22 +19,18 @@ class ProtectedFieldClient {
  async initialize(){return this.store.exclusive(async()=>{await this.store.create();try{await this.store.load();}catch(e){if(e.code!=='ENOENT')throw e;await this.store.save(fresh());}});}
   async transaction(fn){return this.store.exclusive(async()=>{
    const s=await this.store.load();
+   // Pre-binding stores cannot prove which restored account owns their work.
+   if(!s.accountBinding&&(s.user||s.synced||Object.keys(s.pending).length)){
+    s.pending={};s.user=null;await this.purge(s);
+   }
    if(!this.hasProjectionOwner(s)){
     this.invalidateProjection(s);
-    paymentRecovery.preserveGeneration(s);
+    recovery.preserveGeneration(s);
     for(const [id,e] of Object.entries(s.pending))if(!this.ownsPending(e))s.pending[id]=this.purgedOperation(e);
-    await this.persistAuthorityLoss(s);
-   }
-   // An adapter handoff cannot authorize or expose another family's financial
-   // intent. Persist its safe recovery record before any action or network call.
-   if(!this.ownsPaymentIntent()&&Object.values(s.pending).some(e=>e.family==='payment')){
-    paymentRecovery.preserveGeneration(s);
-    for(const [id,e] of Object.entries(s.pending))if(e.family==='payment')s.pending[id]=this.purgedOperation(e);
     await this.persistAuthorityLoss(s);
    }
    return fn(s);
   });}
-  ownsPaymentIntent(){return false;}
   projectionFamily(){throw Error('projection_owner_required');}
   ownsPending(){return false;}
   projectionOwner(s){return {family:this.projectionFamily(),user:s.user,epoch:s.authority?.epoch||null,client:s.authority?.client||null};}
@@ -61,14 +57,35 @@ class ProtectedFieldClient {
   s.highWater=now;await this.persist(s);
  }
   async purge(s,issuance=null){
-   paymentRecovery.preserveGeneration(s);
+   recovery.preserveGeneration(s);
   // Retain only nonsensitive operation identities/dispositions for safe lookup.
   const safe={};for(const [id,e]of Object.entries(s.pending))safe[id]=this.purgedOperation(e);
-   const user=s.user,server=s.server,workflow=s.workflow;
+   const user=s.user,accountBinding=s.accountBinding,server=s.server,workflow=s.workflow;
+   // This identifies the history of safe evidence, never session authority.
+   const historyEpoch=s.authority?.epoch||s.historyEpoch;
    for(const key of Object.keys(s))delete s[key];
-   Object.assign(s,fresh(),{pending:safe,user,issuance,server,workflow});this.invalidateProjection(s);await this.persistAuthorityLoss(s);
+   Object.assign(s,fresh(),{pending:safe,user,accountBinding,historyEpoch,issuance,server,workflow});this.invalidateProjection(s);await this.persistAuthorityLoss(s);
  }
-  purgedOperation(e){return paymentRecovery.purged(e,{state:'purged',receipt:e.receipt,family:e.family,receipt_family:e.receipt_family});}
+  legacyFileTransport(upload){
+   if(!upload?.start)return undefined;
+   const transport={start:{id:upload.start,state:'unknown'},chunks:{}};
+   for(const [offset,id]of Object.entries(upload.chunks||{}))transport.chunks[offset]={id,state:'unknown',offset:Number(offset)};
+   return transport;
+  }
+  // Any adapter can purge a File publication. Keep receipt lookup identities,
+  // but key chunks by operation ID so even their offsets are discarded.
+  safeFileTransport(e){
+   if(e.family!=='file')return undefined;
+   const transport=e.transport||this.legacyFileTransport(e.upload);
+   if(!transport)return undefined;
+   const safe=op=>({id:op.id,state:op.state,receipt:op.receipt,retryNotBefore:op.retryNotBefore});
+   return {start:safe(transport.start),chunks:Object.fromEntries(Object.values(transport.chunks).map(op=>[op.id,safe(op)]))};
+  }
+  purgedOperation(e){
+   const safe={state:'purged',receipt:e.receipt,family:e.family,receipt_family:e.receipt_family};
+   if(e.family==='file')safe.transport=this.safeFileTransport(e);
+   return recovery.purged(e,safe);
+  }
  async purgeDeniedIssuance(s,receipt){
   // A recovered terminal denial is ordinary authority loss, just like its 403.
   // Keep only the original issuance identity/disposition, never prior authority.
@@ -76,7 +93,7 @@ class ProtectedFieldClient {
   throw Error('authorization_purged');
  }
   beginRestore(s){
-   paymentRecovery.beginRestore(s);
+   recovery.beginRestore(s);
    this.invalidateProjection(s);
   // Missing-receipt lookup and its acknowledgement describe one server history.
   // Neither can authorize repair after another restore, even across restart.
@@ -86,8 +103,25 @@ class ProtectedFieldClient {
    if(e.state!=='replaced')e.state='locked_review';
   }
  }
+ completeSynchronization(s){
+  // An original-ID lookup may already have resolved a locked operation while
+  // the rest of the projection was still unavailable. Keep that disposition.
+  for(const e of Object.values(s.pending)){
+   if(this.ownsPending(e)&&e.state==='locked_review')e.state='restore_uncertain';
+  }
+  s.synced=true;s.restore=false;
+ }
  async contact(s,path,method='GET',body,operation){
   if(!s.token)throw Error('authentication_required');
+  // The checkpointed bearer is provisional until its exact issuance proves
+  // the account binding. In particular, receipt-only reads bypass the lease.
+  if(s.issuance?.state!=='accepted'){
+   const id=s.issuance?.id;
+   const issuance=id&&s.issuance.state==='unknown'&&(
+    method==='POST'&&path==='/offline/lease'&&operation===id||
+    method==='GET'&&path==='/offline-authorization-operations/'+id);
+   if(!issuance)throw Error('authentication_required');
+  }
   const r=await this.transport(path,method,body,{token:s.token,epoch:s.contactEpoch||s.lease?.epoch,operation});
   // Inspect disposition before generic 401 purge. Persist before returning data.
   if(r.error?.code==='instance_restored'&&r.error?.recovery_disposition==='locked_review'){
@@ -132,6 +166,7 @@ class ProtectedFieldClient {
   // Previous server authority and client binding outlive an interrupted issuance.
   // The new bearer alone is not evidence that old intent belongs to its epoch.
   const previous=retry?s.issuance.previous:(s.authority||(old?{epoch:old.epoch,user:oldUser,client:clientIdentity(oldToken)}:null));
+  const historyEpoch=previous?.epoch||s.historyEpoch;
   // Renewal must retain the last server epoch even while its lease is absent.
   s.contactEpoch=oldToken===token?(s.contactEpoch||old?.epoch):null;
    s.token=token;s.lease=null;this.invalidateProjection(s);
@@ -146,13 +181,17 @@ class ProtectedFieldClient {
   const l=r.data,issued=Date.parse(l?.issued_at),expires=Date.parse(l?.expires_at);
   if(l?.operation_id===operation&&['offline_disabled','forbidden'].includes(l.code))await this.purgeDeniedIssuance(s,l);
   if(l?.code!=='accepted'||l.operation_id!==operation||!l.id||!l.user_id||!l.epoch||!Number.isFinite(issued)||!Number.isFinite(expires)||expires<=issued||expires-issued>72*3600000||this.now()>=expires){s.token=null;await this.persist(s);throw Error('invalid_lease');}
-  if(oldUser&&oldUser!==l.user_id){await this.purge(s);s.pending={};s.token=token;}
-   else if(previous&&previous.epoch!==l.epoch)this.beginRestore(s);
+  if(typeof l.account_binding!=='string'||!/^[0-9a-f]{64}$/.test(l.account_binding)){await this.purge(s);throw Error('invalid_lease');}
+  if(oldUser&&(oldUser!==l.user_id||s.accountBinding!==l.account_binding)){
+   s.pending={};await this.purge(s);s.token=token;
+  }
+  else if(historyEpoch&&historyEpoch!==l.epoch)this.beginRestore(s);
   else if(previous&&previous.client!==clientIdentity(token)&&!s.restore){
    // A new session at the same epoch is ordinary reauthorization, not restore.
    // Old-client intent cannot be rebound; keep only safe receipt identities.
    await this.purge(s);s.token=token;
   }
+   s.accountBinding=l.account_binding;s.historyEpoch=l.epoch;
    s.authority={epoch:l.epoch,user:l.user_id,client:clientIdentity(token)};s.syncCursor=null;
   s.issuance={id:operation,state:'accepted'};s.user=l.user_id;s.lease=l;s.contactEpoch=l.epoch;s.leaseLocked=false;s.synced=false;s.cache={};s.notes={};s.highWater=Math.max(this.now(),issued);
    // Accepted issuance can reveal a restored epoch. Its review lock must survive
@@ -161,7 +200,7 @@ class ProtectedFieldClient {
     this.invalidateProjection(s);
    await this.persistAuthorityLoss(s);return {expires_at:l.expires_at,state:'synchronization_required'};
   });}
-   authenticated(s,previous){paymentRecovery.authenticated(s,previous);}
+   authenticated(s,previous){recovery.authenticated(s,previous);}
  reviewedDependencies(dependencies){
    if(!Array.isArray(dependencies)||dependencies.some(id=>typeof id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)))throw Error('review_required');
    return clone(dependencies);
@@ -219,6 +258,12 @@ class ProtectedFieldClient {
   const e=s.pending[id];
   if(r.status===200){this.receipt(e,id,r.data);await this.receiptAuthority(s,e,r.data.code,true);}
   else if(r.status===404&&r.error?.code==='not_found'){
+    // A receipt-only lookup can precede synchronization. Bind the miss to
+    // this authenticated epoch without unlocking review or acknowledgement.
+    if(s.lease){
+     recovery.refreshRestoreReview(s,e);
+     if(e.state==='locked_review')e.state='restore_uncertain';
+    }
     this.receiptMissing(e);
   }
   // restore_uncertain + missing receipt remains uncertain, never retryable.
@@ -233,8 +278,8 @@ class ProtectedFieldClient {
   if(!['forbidden','not_found'].includes(code))return false;
   await this.purge(s);return true;
  }
-  async acknowledgeUncertain(id){return this.transaction(async s=>{await this.enforceOfflineAccessWindow(s);const e=s.pending[id];if(!e||e.family==='payment'&&!this.ownsPaymentIntent()||e.state!=='restore_uncertain'||!e.lookupMissing)throw Error('restore_reconciliation_required');e.reconciled=true;await this.persist(s);});}
-  async discard(id){return this.transaction(async s=>{if(s.pending[id]&&paymentRecovery.uncertain(s.pending[id]))throw Error('reconciliation_required');delete s.pending[id];await this.persist(s);});}
+  async acknowledgeUncertain(id){return this.transaction(async s=>{await this.enforceOfflineAccessWindow(s);const e=s.pending[id];if(!e||!this.ownsPending(e)||e.state!=='restore_uncertain'||!e.lookupMissing)throw Error('restore_reconciliation_required');e.reconciled=true;await this.persist(s);});}
+  async discard(id){return this.transaction(async s=>{if(s.pending[id]&&recovery.uncertain(s.pending[id]))throw Error('reconciliation_required');delete s.pending[id];await this.persist(s);});}
  async logout(){return this.store.exclusive(()=>this.store.destroy());}
 }
 module.exports={ProtectedFieldClient,ProtectedStore};

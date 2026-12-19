@@ -56,7 +56,7 @@ func TestOfflineNotesProtectedReferenceHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	schemas := map[string]*jsonschema.Schema{}
-	for _, name := range []string{"OfflinePolicyEnvelope", "OfflineAuthorizationEnvelope", "JobSyncEnvelope", "JobNotesEnvelope", "JobNotesCommand", "JobExecutionReceiptEnvelope", "ErrorEnvelope"} {
+	for _, name := range []string{"CapabilitiesEnvelope", "OfflinePolicyEnvelope", "OfflineAuthorizationEnvelope", "JobSyncEnvelope", "JobNotesEnvelope", "JobNotesCommand", "JobExecutionReceiptEnvelope", "ErrorEnvelope"} {
 		schema, err := compiler.Compile("https://offline.test/openapi.json#/components/schemas/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -67,6 +67,14 @@ func TestOfflineNotesProtectedReferenceHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	epochSchema, err := compiler.Compile("https://offline.test/openapi.json#/components/parameters/SessionEpoch/schema")
+	historyCheck(t, err)
+	responseEpoch, err := compiler.Compile("https://offline.test/openapi.json#/components/headers/SessionEpoch/schema")
+	historyCheck(t, err)
+	schemas["NewLease"], err = compiler.Compile("https://offline.test/openapi.json#/paths/~1offline~1lease/post/responses/200/content/application~1json/schema")
+	historyCheck(t, err)
+	schemas["Unauthorized"], err = compiler.Compile("https://offline.test/openapi.json#/components/responses/Unauthorized/content/application~1json/schema")
+	historyCheck(t, err)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Fixture controls model real committed changes; no production bypass route.
 		if strings.HasPrefix(r.URL.Path, "/__fixture/") {
@@ -111,51 +119,84 @@ func TestOfflineNotesProtectedReferenceHTTP(t *testing.T) {
 			}
 			return
 		}
-		if r.Method == "POST" {
+		contractPath := r.URL.Path
+		switch {
+		case strings.HasPrefix(contractPath, "/jobs/") && strings.HasSuffix(contractPath, "/field-notes"):
+			contractPath = "/jobs/{id}/field-notes"
+		case strings.HasPrefix(contractPath, "/job-execution-operations/"):
+			contractPath = "/job-execution-operations/{operation}"
+		case strings.HasPrefix(contractPath, "/offline-authorization-operations/"):
+			contractPath = "/offline-authorization-operations/{operation}"
+		}
+		var name, requestSchema string
+		switch r.Method + " " + contractPath {
+		case "GET /capabilities":
+			name = "CapabilitiesEnvelope"
+		case "GET /offline/policy":
+			name = "OfflinePolicyEnvelope"
+		case "POST /offline/lease":
+			name, requestSchema = "NewLease", "LeaseRequest"
+		case "GET /offline-authorization-operations/{operation}":
+			name = "OfflineAuthorizationEnvelope"
+		case "GET /sync/jobs":
+			name = "JobSyncEnvelope"
+		case "GET /jobs/{id}/field-notes":
+			name = "JobNotesEnvelope"
+		case "POST /jobs/{id}/field-notes":
+			name, requestSchema = "JobExecutionReceiptEnvelope", "JobNotesCommand"
+		case "GET /job-execution-operations/{operation}":
+			name = "JobExecutionReceiptEnvelope"
+		default:
+			t.Errorf("unexpected Notes route %s %s", r.Method, contractPath)
+			http.NotFound(w, r)
+			return
+		}
+		if requestSchema != "" {
 			raw, err := io.ReadAll(r.Body)
 			if err != nil {
 				t.Error(err)
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(raw))
-			name := "JobNotesCommand"
-			if r.URL.Path == "/offline/lease" {
-				name = "LeaseRequest"
-			}
 			value, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 			if err != nil {
 				t.Error(err)
-			} else if err = schemas[name].Validate(value); err != nil {
-				t.Errorf("request schema %s: %v", name, err)
+			} else if err = schemas[requestSchema].Validate(value); err != nil {
+				t.Errorf("request schema %s: %v", requestSchema, err)
 			}
 		}
 		response := httptest.NewRecorder()
 		api.ServeHTTP(response, r)
-		name := "JobNotesEnvelope"
-		switch {
-		case strings.HasPrefix(r.URL.Path, "/offline/policy"):
-			name = "OfflinePolicyEnvelope"
-		case strings.HasPrefix(r.URL.Path, "/offline/lease"), strings.HasPrefix(r.URL.Path, "/offline-authorization-operations/"):
-			name = "OfflineAuthorizationEnvelope"
-		case strings.HasPrefix(r.URL.Path, "/sync/jobs"):
-			name = "JobSyncEnvelope"
-		case strings.HasPrefix(r.URL.Path, "/job-execution-operations/"), r.Method == "POST":
-			name = "JobExecutionReceiptEnvelope"
-		}
-		if response.Code >= 400 {
+		current := response.Header().Get("X-FreeFSM-Session-Epoch")
+		if response.Code == 401 {
+			name = "Unauthorized"
+			if current != "" {
+				t.Errorf("401 exposed current epoch on %s", r.URL.Path)
+			}
+		} else if response.Code >= 400 {
 			name = "ErrorEnvelope"
 		}
-		contractPath := r.URL.Path
-		if strings.HasPrefix(contractPath, "/jobs/") {
-			contractPath = "/jobs/{id}/field-notes"
+		if response.Code < 400 || current != "" {
+			if err := responseEpoch.Validate(current); err != nil {
+				t.Errorf("response epoch on %s: %v", r.URL.Path, err)
+			}
+			if supplied := r.Header.Get("X-FreeFSM-Session-Epoch"); supplied != "" && supplied != current {
+				t.Errorf("authenticated response accepted mismatched epoch on %s", r.URL.Path)
+			}
 		}
-		if strings.HasPrefix(contractPath, "/job-execution-operations/") {
-			contractPath = "/job-execution-operations/{operation}"
+		pathItem := doc["paths"].(map[string]any)[contractPath].(map[string]any)
+		if epoch := r.Header.Get("X-FreeFSM-Session-Epoch"); epoch != "" {
+			documented := false
+			for _, param := range pathItem["parameters"].([]any) {
+				if param.(map[string]any)["$ref"] == "#/components/parameters/SessionEpoch" {
+					documented = true
+				}
+			}
+			if !documented || epochSchema.Validate(epoch) != nil {
+				t.Errorf("undocumented or invalid session epoch on %s", contractPath)
+			}
 		}
-		if strings.HasPrefix(contractPath, "/offline-authorization-operations/") {
-			contractPath = "/offline-authorization-operations/{operation}"
-		}
-		operation := doc["paths"].(map[string]any)[contractPath].(map[string]any)[strings.ToLower(r.Method)].(map[string]any)
+		operation := pathItem[strings.ToLower(r.Method)].(map[string]any)
 		if _, ok := operation["responses"].(map[string]any)[fmt.Sprint(response.Code)]; !ok {
 			t.Errorf("undocumented status %s %d", contractPath, response.Code)
 		}

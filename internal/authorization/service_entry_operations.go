@@ -144,7 +144,11 @@ func (s *Service) ServiceEntryReceipt(ctx context.Context, a Actor, operation st
 		return result, ErrNotFound
 	}
 	err := s.WithinActor(ctx, a, func(tx pgx.Tx, p Principal) error {
-		err := tx.QueryRow(ctx, `SELECT coalesce(entry_id,0),code,accepted_at FROM service_entry_operation_receipts WHERE operation_id=$1 AND user_id=$2 AND client_key=$3`, operation, a.UserID, operationClientKey(a)).Scan(&result.EntryID, &result.Code, &result.AcceptedAt)
+		clientKey, err := receiptClientKey(ctx, tx, a, operation)
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `SELECT coalesce(entry_id,0),code,accepted_at FROM service_entry_operation_receipts WHERE operation_id=$1 AND user_id=$2 AND client_key=$3`, operation, a.UserID, clientKey).Scan(&result.EntryID, &result.Code, &result.AcceptedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}

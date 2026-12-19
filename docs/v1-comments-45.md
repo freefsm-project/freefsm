@@ -55,7 +55,7 @@ Customer-only documents and master maintenance do not enter the field API.
 | GET | `/{jobs,estimates,invoices}/{id}/comments` | Currently authorized ordinary projection and action capabilities |
 | POST | `/{jobs,estimates,invoices}/{id}/comments` | Add top-level Comment or one-level reply, returning a receipt |
 | POST | `/{jobs,estimates,invoices}/{id}/comments/{cid}/remove` | Own removal only, including already-removed no-op |
-| GET | `/comment-operations/{operation_id}` | Nonsensitive terminal receipt for the same actor/client |
+| GET | `/comment-operations/{operation_id}` | Nonsensitive terminal receipt for the same actor/client, with [same-user read-only recovery after restore](operation-receipts.md#read-only-recovery-after-restore) |
 
 Create/reply body:
 

@@ -17,14 +17,15 @@ var ErrOfflineDisabled = errors.New("offline authorization disabled")
 // OfflineAuthorization is a bounded client disclosure/staging window. It never
 // substitutes for the current-authority checks on a domain mutation.
 type OfflineAuthorization struct {
-	OperationID string     `json:"operation_id"`
-	Code        string     `json:"code"`
-	AcceptedAt  time.Time  `json:"accepted_at"`
-	ID          string     `json:"id,omitempty"`
-	UserID      string     `json:"user_id,omitempty"`
-	Epoch       string     `json:"epoch,omitempty"`
-	IssuedAt    *time.Time `json:"issued_at,omitempty"`
-	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	OperationID    string     `json:"operation_id"`
+	Code           string     `json:"code"`
+	AcceptedAt     time.Time  `json:"accepted_at"`
+	ID             string     `json:"id,omitempty"`
+	UserID         string     `json:"user_id,omitempty"`
+	AccountBinding string     `json:"account_binding,omitempty"`
+	Epoch          string     `json:"epoch,omitempty"`
+	IssuedAt       *time.Time `json:"issued_at,omitempty"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
 }
 
 // ResolveSyncedJob preserves the installed identity behind a nonreused sync ID.
@@ -97,7 +98,12 @@ func (s *Service) IssueOfflineAuthorization(ctx context.Context, a Actor, operat
 			result.Code = "accepted"
 			result.ID = uuid.NewString()
 			result.UserID = strconv.FormatInt(p.UserID, 10)
-			if err = tx.QueryRow(ctx, `SELECT epoch::text FROM session_instance WHERE singleton`).Scan(&result.Epoch); err != nil {
+			// Numeric user IDs may coincide across archives. Bind local recovery
+			// to the stable deployment and account without disclosing audit IDs.
+			if err = tx.QueryRow(ctx, `SELECT s.epoch::text,
+				encode(sha256(uuid_send(d.id) || uuid_send(u.audit_identity)), 'hex')
+				FROM session_instance s CROSS JOIN operation_deployment d CROSS JOIN users u
+				WHERE s.singleton AND u.id=$1`, p.UserID).Scan(&result.Epoch, &result.AccountBinding); err != nil {
 				return err
 			}
 			issued := result.AcceptedAt

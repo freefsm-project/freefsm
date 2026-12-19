@@ -44,7 +44,10 @@ split, rounding, reassignment or standalone fallback is performed.
   optional nonnegative `accuracy`. GPS is an immutable point-in-time clock fact,
   not tracking, attendance proof or a service-location map source.
 - `GET /api/v1/time-operations/{operation}` returns the immutable disposition and
-  effect ID for the same user/device, even after losing Job access. No Job name,
+  effect ID for the same user/device, even after losing Job access. Only
+  [read-only recovery after restore](operation-receipts.md#read-only-recovery-after-restore)
+  lets another session of that user read a surviving earlier-epoch Clock command
+  receipt. This does not apply to Clock lease issuance. No Job name,
   notes or GPS is included. Transient storage/audit errors have no terminal
   receipt; retry the same identity. Terminal repairs require a new identity.
 - Same-intent replay creates once. A new exact-entry out with the same recorded

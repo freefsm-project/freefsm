@@ -52,13 +52,26 @@ func TestPairingOpenAPIConformanceHTTP(t *testing.T) {
 			t.Fatalf("schema %s: %v", fragment, err)
 		}
 	}
-	resolve := func(fragment string) map[string]any {
-		var value any = doc
-		for _, key := range strings.Split(strings.TrimPrefix(fragment, "/"), "/") {
-			key = strings.ReplaceAll(strings.ReplaceAll(key, "~1", "/"), "~0", "~")
-			value = value.(map[string]any)[key]
+	resolve := func(fragment string, spec map[string]any) (string, map[string]any) {
+		t.Helper()
+		for {
+			ref, ok := spec["$ref"].(string)
+			if !ok {
+				return fragment, spec
+			}
+			if !strings.HasPrefix(ref, "#/") {
+				t.Fatalf("unsupported reference %s", ref)
+			}
+			fragment = strings.TrimPrefix(ref, "#")
+			spec = doc
+			for _, key := range strings.Split(strings.TrimPrefix(fragment, "/"), "/") {
+				key = strings.ReplaceAll(strings.ReplaceAll(key, "~1", "/"), "~0", "~")
+				spec, ok = spec[key].(map[string]any)
+				if !ok {
+					t.Fatalf("missing object at %s", ref)
+				}
+			}
 		}
-		return value.(map[string]any)
 	}
 	checked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
@@ -103,29 +116,19 @@ func TestPairingOpenAPIConformanceHTTP(t *testing.T) {
 		if !ok {
 			t.Fatalf("undocumented %s %s status %d", r.Method, path, response.Code)
 		}
-		fragment := operationFragment + "/responses/" + fmt.Sprint(response.Code)
-		for {
-			ref, ok := spec["$ref"].(string)
-			if !ok {
-				break
-			}
-			if !strings.HasPrefix(ref, "#/") {
-				t.Fatalf("unsupported response reference %s", ref)
-			}
-			fragment = strings.TrimPrefix(ref, "#")
-			spec = resolve(fragment)
-		}
+		fragment, spec := resolve(operationFragment+"/responses/"+fmt.Sprint(response.Code), spec)
 		if headers, ok := spec["headers"].(map[string]any); ok {
-			for name := range headers {
+			for name, header := range headers {
+				headerFragment, definition := resolve(fragment+"/headers/"+name, header.(map[string]any))
 				value := response.Header().Get(name)
 				if value == "" {
-					if name == "X-Request-ID" || (name == "Retry-After" && (response.Code == 429 || response.Code == 503)) {
+					if definition["required"] == true || name == "X-Request-ID" || (name == "Retry-After" && (response.Code == 429 || response.Code == 503)) {
 						t.Fatalf("missing %s", name)
 					}
 					continue
 				}
 				raw, _ := json.Marshal(value)
-				validate(fragment+"/headers/"+name+"/schema", raw)
+				validate(headerFragment+"/schema", raw)
 			}
 		}
 		if response.Code == 204 {

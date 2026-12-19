@@ -14,15 +14,9 @@ class OfflineFiles extends OfflineNotes {
   if(e.family!=='file'||!e.file)return true;
   const record=records[e.job],original=e.file;
   if(original.kind==='publish')return (record.file_parents||[]).some(p=>p.object_type===original.object_type&&p.object_id===original.object_id&&p.can_upload);
-  return (record.files||[]).some(f=>f.id===original.target&&f.object_type===original.object_type&&f.object_id===original.object_id);
+  return (record.files||[]).some(f=>f.id===original.target&&f.object_type===original.object_type&&f.object_id===original.object_id&&f.capabilities?.[original.kind]===true);
  }
-  safeTransport(e){
-   if(!e.transport)return undefined;
-   const safe=op=>({id:op.id,state:op.state,receipt:op.receipt,retryNotBefore:op.retryNotBefore});
-   return {start:safe(e.transport.start),chunks:Object.fromEntries(Object.values(e.transport.chunks).map(op=>[op.id,safe(op)]))};
-  }
-  purgeSensitiveOperation(e){e.transport=this.safeTransport(e);delete e.upload;delete e.file;super.purgeSensitiveOperation(e);}
-  purgedOperation(e){return {...super.purgedOperation(e),transport:this.safeTransport(e)};}
+  purgeSensitiveOperation(e){e.transport=this.safeFileTransport(e);delete e.upload;delete e.file;super.purgeSensitiveOperation(e);}
  receipt(e,id,r){super.receipt(e,id,r);if(e.family==='file'&&e.state==='accepted')delete e.upload;}
  async receiptAuthority(s,e,code,receiptOnly=false){
   if(e.family!=='file')return super.receiptAuthority(s,e,code,receiptOnly);
@@ -117,8 +111,8 @@ class OfflineFiles extends OfflineNotes {
    // Installed protected queues recorded UUIDs without dispositions/segment
    // lengths. Recover receipts, but never guess a missing historical segment.
    if(!e.transport){
-    e.transport={start:{id:u.start,state:'unknown'},chunks:{}};
-    for(const [offset,operation]of Object.entries(u.chunks||{}))e.transport.chunks[offset]={id:operation,state:'unknown',offset:Number(offset)};
+    e.transport=this.legacyFileTransport(u);
+    if(!e.transport)throw Error('review_required');
     await this.persist(s);
    }
    const unknown=this.transportOperations(e).find(o=>o.state==='unknown');

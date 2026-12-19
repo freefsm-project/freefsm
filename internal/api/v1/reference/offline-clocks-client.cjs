@@ -44,17 +44,26 @@ class OfflineClocks extends ProtectedFieldClient {
   const snapshot=await this.pages(s,'/sync/clocks',cursor,previous),clocks=snapshot.records;
   const jobs=caps.data.sync?.available?(await this.pages(s,'/sync/jobs')).records:{};
   const clockJobs={};for(const job of Object.values(jobs))if(job.clock_job_id)clockJobs[job.clock_job_id]=true;
-  const entries=new Set(Object.values(clocks).map(e=>e.entry_id));
-  for(const e of Object.values(s.pending)){
-   if(e.family!=='clock')continue;
-   const command=e.intent?.clock;
+  const entries=new Map(Object.values(clocks).map(e=>[e.entry_id,e])),actions=caps.data.clocks;
+  for(const [id,e] of Object.entries(s.pending)){
+   if(e.family!=='clock'||!e.intent)continue;
+   const command=e.intent.clock;
    const job=command?.job_ref??command?.job_id,entry=command?.entry_ref??command?.entry_id;
-   if(command&&((e.batch.type==='clock.in'&&job&&!clockJobs[String(job)])||(e.batch.type==='clock.out'&&!entries.has(String(entry))))){delete e.intent;delete e.batch;e.state='purged';}
-   else if(s.restore&&!['replaced','purged'].includes(e.state))e.state='restore_uncertain';
+   const current=entries.get(String(entry)),out=e.batch.type==='clock.out';
+   // A closed/void entry is still visible for comparison under Clock Out.
+   const visible=out?actions.clock_out&&current&&(current.capabilities?.clock_out||['closed','void'].includes(current.state)):
+    actions.clock_in&&(!job||clockJobs[String(job)]);
+   if(!visible){s.pending[id]=this.purgedOperation(e);continue;}
+   if(Object.hasOwn(command,'gps')&&(!actions.gps_capture||out&&!current.capabilities?.gps_capture)){
+    // A definitive GPS denial permits an explicit location-free replacement.
+    // Never send a redacted command under the original operation identity.
+    if(e.state==='terminal'&&e.receipt?.code==='forbidden'){delete command.gps;e.locationRemoved=true;}
+    else s.pending[id]=this.purgedOperation(e);
+   }
   }
   s.clocks=clocks;s.clockJobs=clockJobs;s.clockCapabilities=caps.data.clocks;
   if(issueLease&&(caps.data.clocks.clock_in||caps.data.clocks.clock_out))await this.clockLease(s);
-  s.clockCursor=snapshot.cursor;s.synced=true;s.restore=false;await this.persistAuthorityLoss(s);
+  s.clockCursor=snapshot.cursor;this.completeSynchronization(s);await this.persistAuthorityLoss(s);
   return {state:'synchronized',count:Object.keys(clocks).length};
  }
  async view(){return this.transaction(async s=>{await this.enforceOfflineAccessWindow(s);return clone({clocks:s.clocks||{},pending:s.pending,capabilities:s.clockCapabilities});});}
@@ -69,7 +78,9 @@ class OfflineClocks extends ProtectedFieldClient {
    else if(!Number.isSafeInteger(value)||value<=0)throw Error('review_required');
   }
   if(action==='in'&&reviewed.job_id&&!s.clockJobs?.[String(reviewed.job_id)])throw Error('inaccessible_target');
-  if(action==='out'&&!Object.values(s.clocks).some(e=>e.entry_id===String(reviewed.entry_id)&&e.capabilities.clock_out))throw Error('review_required');
+  const location=Object.hasOwn(reviewed,'gps');
+  if(location&&!s.clockCapabilities.gps_capture)throw Error('review_required');
+  if(action==='out'&&!Object.values(s.clocks).some(e=>e.entry_id===String(reviewed.entry_id)&&e.capabilities.clock_out&&(!location||e.capabilities.gps_capture)))throw Error('review_required');
   const command=clone(reviewed);
   for(const key of ['job_id','entry_id'])if(typeof command[key]==='string'){command[key.replace('_id','_ref')]=command[key];delete command[key];}
   const id=randomUUID();s.pending[id]={family:'clock',state:'pending',intent:{operation_id:id,clock:{...command,occurred_at:new Date(this.now()).toISOString(),lease_id:s.clockLease.id}},batch:{type:'clock.'+action,depends_on:this.reviewedDependencies(dependencies)}};
@@ -77,7 +88,7 @@ class OfflineClocks extends ProtectedFieldClient {
  });}
  async submitWithoutLocation(id,dependencies){return this.transaction(async s=>{
   await this.enforceOfflineAccessWindow(s);const e=s.pending[id];
-  if(e?.family!=='clock'||e.state!=='terminal'||!Object.prototype.hasOwnProperty.call(e.intent?.clock||{},'gps')||!['invalid_gps','forbidden','gps_immutable','invalid_json','invalid_request'].includes(e.receipt?.code||e.code))throw Error('review_required');
+  if(e?.family!=='clock'||e.state!=='terminal'||!(e.locationRemoved||Object.hasOwn(e.intent?.clock||{},'gps'))||!['invalid_gps','forbidden','gps_immutable','invalid_json','invalid_request'].includes(e.receipt?.code||e.code))throw Error('review_required');
   const next=randomUUID(),intent=clone(e.intent);intent.operation_id=next;delete intent.clock.gps;
   s.pending[next]={family:'clock',state:'pending',intent,batch:{...clone(e.batch),depends_on:this.reviewedDependencies(dependencies)}};
   e.state='replaced';await this.persist(s);return next;

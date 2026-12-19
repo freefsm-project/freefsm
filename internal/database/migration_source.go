@@ -242,11 +242,18 @@ func checkMigrationMarkers(ctx context.Context, tx pgx.Tx, gaps []string) error 
 			('127_restore_email_policy','restore_email_policy','epoch','uuid',true),
 			('127_restore_email_policy','restore_email_policy','enabled','boolean',true),
 			('127_restore_email_policy','restore_email_policy','revision','bigint',true),
-			('127_restore_email_policy','restore_email_policy','last_enable_operation','uuid',false)
+			('127_restore_email_policy','restore_email_policy','last_enable_operation','uuid',false),
+			('128_operation_recovery_epoch','operation_admissions','observed_epoch','uuid',true)
 	), markers(migration,marker,present) AS (
 		VALUES
 			('074_operational_activity','operational_field_activity()',to_regprocedure(format('%I.operational_field_activity()',current_schema())) IS NOT NULL),
 			('075_job_title_whitespace','job_title_nonblank_guard()',to_regprocedure(format('%I.job_title_nonblank_guard()',current_schema())) IS NOT NULL)
+		UNION ALL
+		-- CREATE FUNCTION (not OR REPLACE) also conflicts with an unrecorded routine.
+		SELECT '128_operation_recovery_epoch','operation_observation_epoch()',
+			CASE WHEN count(*)=0 THEN false
+				WHEN bool_and(prokind='f' AND NOT proretset AND prorettype='uuid'::regtype AND provolatile='s') THEN true END
+		FROM pg_proc WHERE oid=to_regprocedure(format('%I.operation_observation_epoch()',current_schema()))
 		UNION ALL
 		SELECT m,relation||'.'||col,EXISTS(SELECT FROM pg_attribute
 			WHERE attrelid=to_regclass(format('%I.%I',current_schema(),relation)) AND attname=col AND NOT attisdropped)
@@ -264,6 +271,16 @@ func checkMigrationMarkers(ctx context.Context, tx pgx.Tx, gaps []string) error 
 			AND (col <> 'execution_fenced' OR EXISTS (
 				SELECT FROM pg_attrdef WHERE adrelid=attrelid AND adnum=attnum
 					AND pg_get_expr(adbin,adrelid)='false'
+			))
+			-- Admissions omit the epoch. Require a direct call bound to this
+			-- schema's function, not a constant UUID or a same-named substitute.
+			AND (col <> 'observed_epoch' OR EXISTS (
+				SELECT FROM pg_attrdef d JOIN pg_depend dep
+					ON dep.classid='pg_attrdef'::regclass AND dep.objid=d.oid
+				WHERE d.adrelid=attrelid AND d.adnum=attnum
+					AND dep.refclassid='pg_proc'::regclass
+					AND dep.refobjid=to_regprocedure(format('%I.operation_observation_epoch()',current_schema()))
+					AND pg_get_expr(d.adbin,d.adrelid)='operation_observation_epoch()'
 			)) THEN true END
 		FROM typed_columns LEFT JOIN pg_attribute
 			ON attrelid=to_regclass(format('%I.%I',current_schema(),relation)) AND attname=col AND NOT attisdropped
@@ -288,8 +305,9 @@ func checkMigrationMarkers(ctx context.Context, tx pgx.Tx, gaps []string) error 
 	)
 	SELECT migration,marker FROM markers LEFT JOIN schema_migrations ON name=migration
 	WHERE present IS NULL OR (name IS NOT NULL AND NOT present) OR (migration=ANY($1::text[]) AND present)
-		OR (name IS NULL AND migration IN ('126_online_execution_fence','127_restore_email_policy') AND present)
-	ORDER BY migration,marker LIMIT 1`, gaps).Scan(&migration, &marker)
+		OR (name IS NULL AND migration IN ('126_online_execution_fence','127_restore_email_policy','128_operation_recovery_epoch') AND present)
+	-- Report a missing routine before a malformed default that depends on it.
+	ORDER BY migration,present NULLS LAST,marker LIMIT 1`, gaps).Scan(&migration, &marker)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

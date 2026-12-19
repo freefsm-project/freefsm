@@ -19,8 +19,10 @@ the current-authority fence. Existing nonprotected Roles receive no new grants.
 
 Authenticated `GET /api/v1/offline/policy` returns enabled/hours/maximum_hours.
 `POST /api/v1/offline/lease` takes `{}` and a fresh `Operation-ID`, returning
-`data` with operation_id, code, accepted_at, id, user_id, epoch, issued_at and
-expires_at. Reconcile issuance at
+`data` with operation_id, code, accepted_at, id, user_id, account_binding,
+epoch, issued_at and expires_at. Newly accepted leases require the 64-character
+lowercase hexadecimal binding. Historical receipt reads and unchanged replays
+can lack it and cannot establish recovery ownership. Reconcile issuance at
 `GET /api/v1/offline-authorization-operations/{operation}`. Replaying issuance
 returns the original window; only a new successful online issuance renews it.
 The receipt belongs to the original authenticated client; it cannot be used to
@@ -157,6 +159,11 @@ must precede any new-ID repair. User identity changes purge old sensitive intent
 Even a locally retained old acceptance receipt is marked uncertain until queried
 against restored history; it is not proof that a post-backup effect survived.
 No automatic action occurs during recovery, including after interruption.
+The opaque `account_binding` on a new lease identifies the stable account and
+deployment together. Matching numeric IDs are insufficient: a mismatched or
+unbound legacy store cannot release prior work to a restored user. Historical
+issuance receipts are not rewritten. Original-user receipt reads across restore
+do not authorize cross-client mutations, dependency reuse or lease renewal.
 
 Renewal persists the previous authenticated epoch independently of the lease,
 so renewal as the first post-restore contact cannot erase the restore signal.
@@ -178,5 +185,6 @@ The local OpenAPI3.1 document describes the additive contract. Owning tests cove
 real Secret Service lifecycle, exact expiry/restart/wrong-key failure, ordinary
 purge and restore separately, plus production HTTP/DB acceptance and denial.
 [Ordered Notes batches](api-operation-batches.md) extend this same protected
-store with explicit dependencies and reviewed descendant repair. Financial
-restore recovery remains a separate slice.
+store with explicit dependencies and reviewed descendant repair. See also
+[Payment recovery](../internal/api/v1/reference/payment-client.md) and
+[Delivery recovery](api-delivery-retry.md).

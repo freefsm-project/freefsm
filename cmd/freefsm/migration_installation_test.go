@@ -504,9 +504,17 @@ func TestMigrationPreflightAndPartialFailure(t *testing.T) {
 	// RC1's complete physical schema with its last two ledger rows missing:
 	// 125 would replace a constraint and commit before 126 hit list_states.
 	execSQL(`INSERT INTO list_states(company_id,user_id,list_key,values_query) VALUES(10901,10906,'jobs','recorded');
+		ALTER TABLE operation_admissions DROP COLUMN observed_epoch;
+		DROP FUNCTION operation_observation_epoch();
 		ALTER TABLE online_save_actions DROP COLUMN execution_review, DROP COLUMN execution_fenced, DROP COLUMN execution_token;
 		DROP TABLE restore_email_policy, restore_email_policy_import;
 		DELETE FROM schema_migrations WHERE name >= '125_'`)
+	// The earlier list_states error would mask a leftover epoch marker.
+	if migrationSnapshot(t, db, `SELECT (to_regprocedure('operation_observation_epoch()') IS NULL AND
+		NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid='operation_admissions'::regclass
+			AND attname='observed_epoch' AND NOT attisdropped))::text`) != "true" {
+		t.Fatal("missing-tail fixture still contains migration 128 objects")
+	}
 	const tailFacts = `SELECT jsonb_build_object(
 		'checkpoint125_constraint',(SELECT oid FROM pg_constraint WHERE conrelid='service_entry_operation_receipts'::regclass
 			AND conname='service_entry_operation_receipts_code_check'),

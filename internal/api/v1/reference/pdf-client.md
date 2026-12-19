@@ -48,8 +48,11 @@ PDF bytes.
 - Terminal failure requires `compare(id)` followed by
   `repair(id, current.source_token, reviewedDependencies)`, yielding a new UUID.
   Dependencies are explicitly reviewed anew; no parent or dependency is retargeted.
-- Restore locks recoverable intent. Fresh authentication and synchronization
-  permit receipt lookup. A missing restored receipt remains `restore_uncertain`;
+- Restore locks recoverable intent. In the same epoch only the original session
+  can read a PDF receipt. After restore, fresh same-user authentication and
+  synchronization permit read-only lookup of a surviving earlier-epoch API
+  receipt in this deployment, without replay or dependency authority.
+  A missing restored receipt remains `restore_uncertain`;
   after synchronization, explicitly `acknowledgeUncertain(id)`, compare and repair
   with a new reviewed ID. Neither authentication nor restore recovery replays it.
 - Ordinary scope loss purges sensitive intent. Conversion/reversion receipts

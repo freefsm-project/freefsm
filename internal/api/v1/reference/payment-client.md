@@ -56,7 +56,7 @@ or lookup. Same-epoch login does not manufacture restore uncertainty. A legacy
 receipt with no recoverable generation is treated as historical until lookup;
 an ordinary unknown operation gains no review path merely from a missing receipt.
 
-Shared adapters use the same Payment recovery lifecycle (`payment-recovery.cjs`),
+Shared adapters use the same Payment recovery lifecycle (`operation-recovery.cjs`),
 including purge, restore, authentication and uncertain-discard protection. Before
 another adapter operates on a store containing Payment work, its transaction removes
 private Payment intent and retains only safe recovery metadata. This handoff resets

@@ -76,7 +76,9 @@ online-only forms retain their existing current-authority contract.
 
 `data.results` contains ordered receipts/errors. Receipt lookup is
 `GET /api/v1/comment-operations/{operation}` for the original authenticated
-user/client, even after target loss. Receipts contain only operation ID, code,
+user/client, even after target loss. A new session of that user can
+[read an earlier-epoch API receipt after restore](operation-receipts.md#read-only-recovery-after-restore),
+without replay or dependency authority. Receipts contain only operation ID, code,
 acceptance time and optional stable installed Comment effect ID. Same-ID replay
 returns the original receipt; changed batch intent returns
 `409 operation_intent_changed`. Terminal codes include `invalid_comment`400,

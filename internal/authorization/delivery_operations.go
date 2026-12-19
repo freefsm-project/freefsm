@@ -22,10 +22,10 @@ func (s *Service) DeliveryTransaction(ctx context.Context, a Actor, fn func(pgx.
 	return s.transaction(ctx, a, false, fn)
 }
 
-func deliveryReceipt(ctx context.Context, tx pgx.Tx, a Actor, id string) (DeliveryReceipt, error) {
+func deliveryReceipt(ctx context.Context, tx pgx.Tx, a Actor, id, clientKey string) (DeliveryReceipt, error) {
 	var r DeliveryReceipt
 	var raw []byte
-	err := tx.QueryRow(ctx, `SELECT receipt FROM delivery_operations WHERE operation_id=$1 AND user_id=$2 AND client_key=$3`, id, a.UserID, operationClientKey(a)).Scan(&raw)
+	err := tx.QueryRow(ctx, `SELECT receipt FROM delivery_operations WHERE operation_id=$1 AND user_id=$2 AND client_key=$3`, id, a.UserID, clientKey).Scan(&raw)
 	if err == pgx.ErrNoRows {
 		return r, ErrNotFound
 	}
@@ -42,8 +42,11 @@ func (s *Service) DeliveryOperationReceipt(ctx context.Context, a Actor, id stri
 		return r, ErrNotFound
 	}
 	err := s.transaction(ctx, a, false, func(tx pgx.Tx, _ Principal) error {
-		var err error
-		r, err = deliveryReceipt(ctx, tx, a, id)
+		clientKey, err := receiptClientKey(ctx, tx, a, id)
+		if err != nil {
+			return err
+		}
+		r, err = deliveryReceipt(ctx, tx, a, id, clientKey)
 		return err
 	})
 	return r, err
@@ -58,7 +61,7 @@ func (s *Service) AcceptDeliveryOperation(ctx context.Context, a Actor, id, kind
 		if err := admitOperation(ctx, tx, a, id, kind+".delivery.request", map[string]any{"document_id": document, "intent": intent}); err != nil {
 			return err
 		}
-		prior, err := deliveryReceipt(ctx, tx, a, id)
+		prior, err := deliveryReceipt(ctx, tx, a, id, operationClientKey(a))
 		if err == nil {
 			r = prior
 			return nil
@@ -129,7 +132,7 @@ func (s *Service) AcceptDeliveryRetry(ctx context.Context, a Actor, id string, d
 		if err := admitOperation(ctx, tx, a, id, "delivery.retry", intent); err != nil {
 			return err
 		}
-		prior, err := deliveryReceipt(ctx, tx, a, id)
+		prior, err := deliveryReceipt(ctx, tx, a, id, operationClientKey(a))
 		if err == nil {
 			r = prior
 			return nil

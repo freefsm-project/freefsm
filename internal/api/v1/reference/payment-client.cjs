@@ -1,4 +1,5 @@
 'use strict';
+const recovery=require('./operation-recovery.cjs');
 const {randomUUID}=require('node:crypto');
 const {CommercialClient,ProtectedStore}=require('./commercial-client.cjs');
 const clone=value=>JSON.parse(JSON.stringify(value));
@@ -9,48 +10,21 @@ const fields=['amount','method','date','other_description','reference','note'];
 // absent receipt is not evidence that money was not received, even after restore.
 class PaymentClient extends CommercialClient {
   projectionFamily(){return 'payment';}
-  ownsPaymentIntent(){return true;}
   ownsPending(e){return e.family==='payment'||super.ownsPending(e);}
-  refreshRestoreReview(s,e){
-    if(!e.restoreReview||e.state==='replaced')return;
-    // A purge removes shared authority. The safe marker still binds review to
-    // its server generation, including a later restore discovered after purge.
-    if(e.restoreReview.epoch!==s.lease?.epoch){
-      e.restoreReview={epoch:s.lease?.epoch||null};
-      delete e.lookupMissing;delete e.reconciled;
-    }
-    if(!e.receipt)e.state='restore_uncertain';
-  }
-  async refreshCompletedPending(s,e){
-    if(e.family!=='payment')return super.refreshCompletedPending(s,e);
-    // No old financial values are needed or reconstructed. This transition only
-    // enables receipt-first human review; staging separately checks current scope.
-    if(e.state==='locked_review'&&!e.restoreReview)e.restoreReview={epoch:null};
-    this.refreshRestoreReview(s,e);
-  }
   requirePaymentReconciled(s){
-    if(Object.values(s.pending).some(e=>e.family==='payment'&&!(e.state==='restore_uncertain'&&e.reconciled)&&(e.financialUncertain||['unknown','unreceived','locked_review','restore_uncertain'].includes(e.state))))throw Error('reconciliation_required');
+    if(Object.values(s.pending).some(e=>e.family==='payment'&&recovery.blocksReplacement(e)))throw Error('reconciliation_required');
   }
   async synchronize(kind='invoice',delta=false){
     if(kind!=='invoice')throw Error('document_kind_mismatch');
-    await super.synchronize(kind,delta);
-    return this.transaction(async s=>{
-      try{
-        for(const doc of Object.values(s.documents)){
-          const r=await this.contact(s,'/invoices/'+doc.legacy_id+'/payment-methods');
-          if(r.status!==200)throw Error('synchronization_incomplete');
-          doc.paymentMethods=clone(r.data);
-        }
-        await this.persist(s);return {state:'synchronized',count:Object.keys(s.documents).length};
-      }catch(error){if(!this.store.quarantined)await this.withholdCache(s);throw error;}
-    });
+    return super.synchronize(kind,delta);
   }
-  async refreshPendingAuthority(s,e,current,kind){
-    if(e.family!=='payment')return super.refreshPendingAuthority(s,e,current,kind);
-    const r=await this.contact(s,'/invoices/'+current.legacy_id+'/payment-methods');
-    if(r.status!==200){e.withheld=true;return false;}
-    this.refreshRestoreReview(s,e);
-    return true;
+  // The Invoice snapshot and independent method authority unlock together.
+  async refreshDocumentAuthority(s,records){
+    for(const doc of Object.values(records)){
+      const r=await this.contact(s,'/invoices/'+doc.legacy_id+'/payment-methods');
+      if(r.status!==200||!Array.isArray(r.data))throw Error('synchronization_incomplete');
+      doc.paymentMethods=clone(r.data);
+    }
   }
   stagePaymentIn(s,target,values){
     this.requirePaymentReconciled(s);
@@ -91,6 +65,7 @@ class PaymentClient extends CommercialClient {
     this.requirePaymentReconciled(s);return this.postPaymentIn(s,e,id);
   });}
   async postPaymentIn(s,e,id){
+    recovery.requireUnsettledTip(s,e);
     if(e.retryNotBefore&&this.now()<e.retryNotBefore)throw Error('retry_after_required');
     await this.policy(s);e.state='unknown';await this.withholdCache(s);
     const r=await this.contact(s,'/invoices/'+e.reviewed.document_id+'/payments','POST',clone(e.intent));
@@ -115,8 +90,9 @@ class PaymentClient extends CommercialClient {
   async repairPayment(id,values){return this.transaction(async s=>{
     await this.enforceOfflineAccessWindow(s);const e=s.pending[id],doc=s.documents?.[e?.target];
     if(e?.family!=='payment'||!['terminal','restore_uncertain'].includes(e.state)||!e.intent||e.withheld||!doc||doc.legacy_id!==e.reviewed.document_id||doc.job_id!==e.intent.job_id||doc.customer_id!==e.customer)throw Error('review_required');
+    recovery.requireUnsettledTip(s,e);
     if(e.state==='restore_uncertain'&&!e.reconciled)throw Error('restore_reconciliation_required');
-    const next=this.stagePaymentIn(s,e.target,values);e.state='replaced';await this.persist(s);return next;
+    const next=this.stagePaymentIn(s,e.target,values);recovery.linkRepair(s,id,next);await this.persist(s);return next;
   });}
 }
 module.exports={PaymentClient,ProtectedStore};

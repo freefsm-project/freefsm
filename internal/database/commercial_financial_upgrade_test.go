@@ -51,9 +51,12 @@ func TestCommercialFinancialUpgradePreservesLegacyAmountsAndPDF(t *testing.T) {
 	if _, err := db.Pool.Exec(ctx, `INSERT INTO operation_admissions(operation_id,deployment_id,user_id,client_key,operation_type,intent) SELECT $1,id,$2,'api:recorded-device','commercial.invoice',jsonb_build_object('id',0,'intent',$3::jsonb) FROM operation_deployment`, operation, a.user, intent); err != nil {
 		t.Fatal(err)
 	}
-	query := `SELECT jsonb_build_object('invoice',(SELECT (to_jsonb(i)-'financial'-'lease_id')||jsonb_build_object('tax_rate',i.tax_rate::text) FROM invoices i WHERE id=$1),'pdf',(SELECT jsonb_agg(to_jsonb(p)) FROM document_pdf_versions p),'numbers',(SELECT jsonb_agg(to_jsonb(n) ORDER BY document_type,number) FROM issued_document_numbers n),'operations',(SELECT jsonb_agg(to_jsonb(o)-'intent_version' ORDER BY operation_id) FROM commercial_operations o),'admissions',(SELECT jsonb_agg(to_jsonb(a) ORDER BY operation_id) FROM operation_admissions a))::text`
+	query := `SELECT jsonb_build_object('invoice',(SELECT (to_jsonb(i)-'financial'-'lease_id')||jsonb_build_object('tax_rate',i.tax_rate::text) FROM invoices i WHERE id=$1),'pdf',(SELECT jsonb_agg(to_jsonb(p)) FROM document_pdf_versions p),'numbers',(SELECT jsonb_agg(to_jsonb(n) ORDER BY document_type,number) FROM issued_document_numbers n),'operations',(SELECT jsonb_agg(to_jsonb(o)-'intent_version' ORDER BY operation_id) FROM commercial_operations o),
+		'admissions',(SELECT jsonb_agg(CASE WHEN $2 THEN
+			to_jsonb(a) || jsonb_build_object('observed_epoch', (SELECT epoch FROM session_instance WHERE singleton))
+			ELSE to_jsonb(a) END ORDER BY operation_id) FROM operation_admissions a))::text`
 	var before, after string
-	mustMigrationScan(t, db.Pool.QueryRow(ctx, query, invoice), &before)
+	mustMigrationScan(t, db.Pool.QueryRow(ctx, query, invoice, true), &before)
 	var oldPDFDocument, newPDFDocument string
 	mustMigrationScan(t, db.Pool.QueryRow(ctx, `SELECT (to_jsonb(i)-'updated_at')::text FROM invoices i WHERE id=$1`, invoice), &oldPDFDocument)
 	sequences := testutil.Sequences(t, ctx, db.Pool)
@@ -62,7 +65,7 @@ func TestCommercialFinancialUpgradePreservesLegacyAmountsAndPDF(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	mustMigrationScan(t, db.Pool.QueryRow(ctx, query, invoice), &after)
+	mustMigrationScan(t, db.Pool.QueryRow(ctx, query, invoice, false), &after)
 	// lease_id is new non-rendering provenance, not a recorded legacy fact.
 	// Compare every old key and separately reject fabricated provenance.
 	testutil.AssertNoInvoiceLeaseBackfill(t, ctx, db.Pool)

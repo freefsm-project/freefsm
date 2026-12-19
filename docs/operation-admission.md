@@ -88,6 +88,12 @@ domains is reserved as `legacy.identity_conflict`; it is not silently assigned
 to a guessed winner. Original receipts remain queryable. Unknown historical
 client attribution does not grant a new client replay authority.
 
+Migration `128_operation_recovery_epoch` records the epoch in which each
+admission was observed. Existing rows receive the migration-time epoch, not
+an inferred creation epoch. After a subsequent restore, the server can use
+that difference for [read-only receipt recovery](operation-receipts.md#read-only-recovery-after-restore).
+Ambiguous legacy collisions and missing API client bindings do not qualify.
+
 All original migration basenames remain installed identities. The deployment
 identity and receipts are database state and follow the existing whole-instance
 restore contract: a restore cannot reconstruct post-backup effects, and unknown

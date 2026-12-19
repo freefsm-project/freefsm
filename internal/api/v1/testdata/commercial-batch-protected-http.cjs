@@ -143,11 +143,14 @@ const {CommercialClient,ProtectedStore}=require('../reference/commercial-client.
       await assert.rejects(client.repairBatch(c,docs[2].revision,{notes:'Explicit restored review'},[]),{message:'restore_reconciliation_required'});
      }
      assert.equal(posts,sent,'authentication and synchronization must not replay batch');
-     // Receipts are deployment/client-bound: the new history cannot inherit
-     // the old client's accepted receipt as current reconciliation evidence.
-     for(const id of [a,b,c]){
-      assert.equal(restart('reconcile',{id}).state,'restore_uncertain');await sync();await client.acknowledgeUncertain(id);
+     // The restored server retained both accepted ancestors. The new client
+     // may reconcile them but must never reissue either command.
+     for(const id of [a,b]){
+      assert.equal(restart('reconcile',{id}).state,'accepted');
+      await sync();await assert.rejects(client.acknowledgeUncertain(id),/restore_reconciliation_required/);
      }
+     assert.equal(restart('reconcile',{id:c}).state,'restore_uncertain');await sync();await client.acknowledgeUncertain(c);
+     assert.equal(posts,sent);
      assert.deepEqual(restart().pending[c].intent,original[c].intent);
     }
    const next=await client.repairBatch(c,docs[2].revision,{notes:'Explicit restored review'},[]);

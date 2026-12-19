@@ -30,6 +30,23 @@ must still be purged. The in-memory reference locks pending work when receiving
 `instance_restored` / `locked_review`; it is not durable encrypted storage or a
 complete restore/offline client.
 
+### Read-only recovery after restore
+
+For Subtask, Comment, Service Entry, Clock, commercial, PDF, Delivery, File
+and File transfer operations, the original API session is required within
+the same epoch. A second session cannot read the receipt, even for the same
+user with the same device label. After restore, a freshly authenticated session
+of that user can read a surviving receipt only if this deployment recorded the
+operation under a different epoch with an unambiguous API client binding.
+The server compares stored epochs; sending an old epoch only triggers the 401
+restore signal. Other users never gain access.
+
+This exception covers nonsensitive receipt GETs only. It does not authorize
+replay, dependency reuse, access to underlying content or resuming a transfer.
+Offline authorization and Clock lease issuance receipts stay client-bound.
+Notes, Job fields, Payment and session revocation have their own same-user
+receipt rules.
+
 The separate [encrypted offline Notes executable](api-offline-notes.md) adds
 platform-protected durable staging and the general Offline Authorization Lease;
 the browser exerciser above remains in-memory and the website online-only.

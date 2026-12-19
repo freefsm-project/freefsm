@@ -92,6 +92,9 @@ func TestBoundedPaymentBackupRestoreReconciliationAPI(t *testing.T) {
 	if accepted.Code != 200 {
 		t.Fatalf("source Payment %d: %s", accepted.Code, accepted.Body.String())
 	}
+	// Include the original opaque target in the backup. An identity allocated
+	// only after backup must not be matched by numeric Invoice ID on restore.
+	protected("snapshot", src.mobile)
 	tables := []string{"invoice_payments", "payment_invoice_allocations", "invoices", "bounded_payment_operations", "operation_admissions", "payment_method_labels"}
 	before := historyDurableRows(t, src.pool, tables)
 	src.roundTripTo(t, dst, func() {

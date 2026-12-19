@@ -14,6 +14,25 @@ func operationClientKey(a Actor) string {
 	return "api:" + a.SessionHash
 }
 
+// receiptClientKey is only for nonsensitive GETs, never replay, issuance or
+// dependency resolution. A restore invalidates even the original mobile session.
+// Match its recorded API binding only for the same user in the restored history.
+func receiptClientKey(ctx context.Context, tx pgx.Tx, a Actor, id string) (string, error) {
+	current := operationClientKey(a)
+	if a.Channel != "api" || a.SessionHash == "" {
+		return current, nil
+	}
+	var original string
+	err := tx.QueryRow(ctx, `SELECT client_key FROM operation_admissions
+		WHERE operation_id=$1 AND user_id=$2 AND deployment_id=(SELECT id FROM operation_deployment)
+		AND observed_epoch<>operation_observation_epoch() AND client_key ~ '^api:[0-9a-f]{64}$'
+		AND operation_type<>'legacy.identity_conflict'`, id, a.UserID).Scan(&original)
+	if err == pgx.ErrNoRows {
+		return current, nil
+	}
+	return original, err
+}
+
 // admitOperation runs inside the effect/receipt transaction. The unique UUID
 // and immutable binding also protect callers that contend outside the shared
 // authority fence. A rollback (including audit failure) releases admission.

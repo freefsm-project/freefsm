@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -30,6 +31,23 @@ import (
 // destination composition. The current test binary installs the instance owner.
 var pdfHistoricalInstanceDSN func(*testing.T) string
 var pdfHistoricalInstanceRouter func(*testing.T, *pgxpool.Pool, *ent.Client) http.Handler
+
+// Build the complete expected rows before migration 128, independently of its
+// default function. Keep this helper in the standalone historical harness.
+func expectedAdmissionUpgrade(t *testing.T, pool *pgxpool.Pool, before map[string]string) map[string]string {
+	t.Helper()
+	var admissions string
+	historyCheck(t, pool.QueryRow(context.Background(), `
+		SELECT jsonb_agg(v ORDER BY v::text)::text
+		FROM (
+			SELECT a || jsonb_build_object('observed_epoch', s.epoch) AS v
+			FROM jsonb_array_elements($1::jsonb) AS rows(a)
+			CROSS JOIN session_instance s WHERE s.singleton
+		) expected`, before["operation_admissions"]).Scan(&admissions))
+	want := maps.Clone(before)
+	want["operation_admissions"] = admissions
+	return want
+}
 
 // This accepted source contains the old production PDF/Delivery producers, not
 // merely an older subset of today's migration files.
@@ -167,9 +185,10 @@ func TestPDFExactHistoricalProducerUpgradeReplayAPI(t *testing.T) {
 	client := ent.NewClient(ent.Driver(entsql.OpenDB(dialect.Postgres, stdlib.OpenDB(*config))))
 	t.Cleanup(func() { historyCheck(t, client.Close()) })
 	historyEqual(t, "restored producer facts", historyDurableRows(t, pool, pdfHistoricalTables), capture.Rows)
+	expected := expectedAdmissionUpgrade(t, pool, capture.Rows)
 	for range 2 {
 		historyCheck(t, (&database.DB{Pool: pool}).Migrate(ctx, database.MigrationFS()))
-		historyEqual(t, "upgrade preserves exact historical facts", historyDurableRows(t, pool, pdfHistoricalTables), capture.Rows)
+		historyEqual(t, "upgrade preserves exact historical facts", historyDurableRows(t, pool, pdfHistoricalTables), expected)
 	}
 	api := pdfHistoricalInstanceRouter(t, pool, client)
 	for _, original := range capture.Terminal {
@@ -186,7 +205,7 @@ func TestPDFExactHistoricalProducerUpgradeReplayAPI(t *testing.T) {
 		}
 		historyEqual(t, "original terminal response", after, before)
 	}
-	historyEqual(t, "terminal replay creates no effects", historyDurableRows(t, pool, pdfHistoricalTables), capture.Rows)
+	historyEqual(t, "terminal replay creates no effects", historyDurableRows(t, pool, pdfHistoricalTables), expected)
 	for index, path := range capture.Documents {
 		versions := pdfHistoricalData(t, pdfHistoricalCall(t, api, capture.Token, "GET", path+"/pdf/versions", "", 200))["versions"].([]any)
 		if len(versions) != 1 || versions[0].(map[string]any)["stale"] != false {
@@ -210,7 +229,7 @@ func TestPDFExactHistoricalProducerUpgradeReplayAPI(t *testing.T) {
 	// intent bindings, audit and grants, must still exist exactly as captured.
 	appended := map[string]int{"document_pdf_versions": 2, "pdf_operations": 4, "operation_admissions": 4, "authorization_audit": 2}
 	current := historyDurableRows(t, pool, pdfHistoricalTables)
-	for table, original := range capture.Rows {
+	for table, original := range expected {
 		if extra := appended[table]; extra != 0 {
 			var preserved bool
 			historyCheck(t, pool.QueryRow(ctx, `SELECT $1::jsonb @> $2::jsonb AND jsonb_array_length($1::jsonb)=jsonb_array_length($2::jsonb)+$3`, current[table], original, extra).Scan(&preserved))

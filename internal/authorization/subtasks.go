@@ -234,7 +234,16 @@ func (s *Service) SubtaskReceipt(ctx context.Context, a Actor, operation string)
 	}
 	result.OperationID = op.String()
 	err = s.transaction(ctx, a, false, func(tx pgx.Tx, p Principal) error {
-		err := tx.QueryRow(ctx, `SELECT coalesce(subtask_id::text,''),code,accepted_at FROM subtask_operation_receipts WHERE user_id=$1 AND operation_id=$2 AND client_key=$3`, a.UserID, result.OperationID, a.Channel+":"+a.SessionHash).Scan(&result.SubtaskID, &result.Code, &result.AcceptedAt)
+		// Unlike operation admission, Subtask receipts bind website sessions too.
+		clientKey := a.Channel + ":" + a.SessionHash
+		var err error
+		if a.Channel == "api" {
+			clientKey, err = receiptClientKey(ctx, tx, a, result.OperationID)
+			if err != nil {
+				return err
+			}
+		}
+		err = tx.QueryRow(ctx, `SELECT coalesce(subtask_id::text,''),code,accepted_at FROM subtask_operation_receipts WHERE user_id=$1 AND operation_id=$2 AND client_key=$3`, a.UserID, result.OperationID, clientKey).Scan(&result.SubtaskID, &result.Code, &result.AcceptedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}

@@ -242,7 +242,11 @@ func (s *Service) ClockReceipt(ctx context.Context, a Actor, id string) (ClockRe
 		return result, ErrNotFound
 	}
 	err := s.transaction(ctx, a, false, func(tx pgx.Tx, p Principal) error {
-		err := tx.QueryRow(ctx, `SELECT coalesce(entry_id,0),code,accepted_at FROM time_clock_receipts WHERE user_id=$1 AND operation_id=$2 AND client_key=$3`, p.UserID, id, a.Channel+":"+a.SessionHash).Scan(&result.EntryID, &result.Code, &result.AcceptedAt)
+		clientKey, err := receiptClientKey(ctx, tx, a, id)
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `SELECT coalesce(entry_id,0),code,accepted_at FROM time_clock_receipts WHERE user_id=$1 AND operation_id=$2 AND client_key=$3`, p.UserID, id, clientKey).Scan(&result.EntryID, &result.Code, &result.AcceptedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}

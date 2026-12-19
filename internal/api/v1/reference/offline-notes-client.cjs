@@ -25,20 +25,50 @@ class OfflineFieldClient extends ProtectedFieldClient {
   const previous=delta?clone(s.cache):{};
   s.synced=false;s.cache={};s.notes={};await this.persist(s);
   const snapshot=await this.pages(s,'/sync/jobs?scope=assigned',cursor,previous),records=snapshot.records;
-  for(const e of Object.values(s.pending)){
-   if(e.job&&!records[e.job])this.purgeSensitiveTarget(s,e.job);
-   else if(e.job&&!this.pendingTargetVisible(e,records))this.purgeSensitiveOperation(e);
-   else if(e.family==='comment'&&e.job&&e.batch&&!this.commentProjection(records,e.job,{parent_type:e.intent?.comment?.parent_type||e.parentType,target:e.batch.target})){
-    delete e.intent;delete e.batch;delete e.job;delete e.parentType;e.state='purged';
-   }
-   else if(s.restore&&!['replaced','purged'].includes(e.state))e.state='restore_uncertain';
-  }
+  await this.refreshJobAuthority(s,records);
   // A complete snapshot/delta and its cursor commit together; a failed observed
   // authority-loss write cannot revive old data after authority returns.
-  s.cache=records;s.syncCursor=snapshot.cursor;s.synced=true;s.restore=false;await this.persistAuthorityLoss(s);
+  s.cache=records;s.syncCursor=snapshot.cursor;this.completeSynchronization(s);await this.persistAuthorityLoss(s);
   return {state:'synchronized',count:Object.keys(records).length};
  });}
-  pendingTargetVisible(e,records){return !!records[e.job];}
+  async refreshJobAuthority(s,records,grants){
+   for(const e of Object.values(s.pending)){
+    if(!e.job)continue;
+    if(!this.pendingTargetVisible(e,records)){this.purgeSensitiveOperation(e);continue;}
+    // The assigned snapshot lacks a Notes action. Checklist review also
+    // temporarily disables both actions without revoking either permission.
+    let permission;
+    if(e.intent&&Object.hasOwn(e.intent,'field_notes'))permission='job.field_notes.edit';
+    if(e.family==='job.subtask'&&e.intent&&records[e.job].subtask_review_required)permission=e.intent.completed?'job.subtask.complete':'job.subtask.reopen';
+    if(!permission)continue;
+    if(!grants){
+     const r=await this.contact(s,'/capabilities');
+     if(r.status!==200||!Array.isArray(r.data?.grants))throw Error('synchronization_incomplete');
+     grants=r.data.grants;
+    }
+    if(!grants.some(g=>g.permission===permission&&['A','J'].includes(g.scope)))this.purgeSensitiveOperation(e);
+   }
+  }
+  pendingTargetVisible(e,records){
+   const record=records[e.job];if(!record)return false;
+   if(e.family==='job.subtask'){
+    if(!record.subtasks?.some(t=>t.id===e.subtask))return false;
+    return !e.intent||record.subtask_review_required===true||record.field_capabilities?.[e.intent.completed?'subtask_complete':'subtask_reopen']===true;
+   }
+   if(e.family==='job.execution')return record.field_capabilities?.status===true;
+   if(e.batch?.type==='job.fields'&&e.intent){
+    const fields=record.custom_fields;
+    return fields?.can_edit===true&&e.intent.values.every(v=>fields.definitions?.some(d=>d.id===v.definition_id));
+   }
+   if(e.family==='comment'){
+    const command=e.intent?.comment;
+    const projection=this.commentProjection(records,e.job,{parent_type:e.parentType,target:e.batch.target});
+    if(!projection||!command)return !!projection;
+    if(command.remove_id)return projection.comments.some(c=>c.id===command.remove_id&&c.can_remove);
+    return projection.can_add&&(!command.reply_to||projection.comments.some(c=>c.id===command.reply_to&&c.can_reply));
+   }
+   return true;
+  }
   async readNotes(job){return this.transaction(async s=>{
   await this.enforceOfflineAccessWindow(s);await this.policy(s);
   if(!s.cache[job])throw Error('inaccessible_target');

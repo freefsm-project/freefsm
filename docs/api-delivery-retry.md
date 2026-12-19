@@ -27,9 +27,12 @@ rolls back admission, effect and receipt together.
 Always reconcile `GET /api/v1/delivery-operations/{operation_id}` after response
 loss. The original authenticated user/client can retrieve disposition and stable
 effect identity after scope loss, without message, recipients or attachments.
-An authoritative 404 permits explicit unchanged retry with the same identity;
-terminal repair requires a new reviewed identity. Another client cannot read the
-receipt or reuse its UUID. Same-intent replay never sends again.
+Only an ordinary authoritative miss permits explicit unchanged retry by that
+client; terminal repair requires a new reviewed identity. Another session cannot
+read the receipt in the same epoch. After restore, the same user can
+[read surviving earlier-epoch receipts](operation-receipts.md#read-only-recovery-after-restore)
+without gaining replay or dependency authority. A restored miss remains uncertain.
+Same-intent replay never sends again.
 
 ## Batch boundary
 
@@ -50,7 +53,8 @@ and intent; a later successful prerequisite never revives its terminal receipt.
 
 Before offline retry staging, call `POST /api/v1/delivery-retries/review` with
 `document_type`, `document_id`, `job_id`, and `delivery_id`. Its read-only response
-contains those exact identities and `action: "delivery.retry"` under `data`.
+contains those exact identities, `action: "delivery.retry"` and an opaque
+`communication_binding` (64 lowercase hex characters) under `data`.
 It checks current independent Delivery Request and PDF Download grants, plus
 File Download when the **frozen** Delivery has extras. It never reloads live or
 removed File bytes, selects another PDF, or requires PDF Generate. Wrong original
@@ -58,6 +62,15 @@ parent/inaccessible target is 404; denied action on a visible target is 403.
 Wire and semantic validation use the same 400/422 distinction described above.
 Review creates no admission, receipt, or retry effect. It establishes staging
 authority; current lifecycle and authorization still govern command acceptance.
+
+Persist the binding with the original protected review. It identifies the frozen
+recipient communication across restores and retry cycles. It is neither authority
+nor a request field. After restore, the same numeric Delivery ID can identify a
+different message even on the same document and Job. Require a fresh review with
+the **same binding** before exposing or repairing a pending retry. Missing or
+different bindings cannot authorize repair, even after acknowledging a missing
+receipt. Keep the original operation ID for reconciliation and discard the old
+private retry intent. A different communication requires its own explicit review.
 
 The protected client binds this capability to its current lease identity and
 deployment/user/client authority. Document View synchronization and lease issuance
@@ -88,5 +101,10 @@ Use one document kind per store. The executable protected reference requires the
 platform Secret Service key backend and a private, real directory; it is not a
 browser offline feature. Ordinary authority loss purges restricted intent; restore
 requires fresh authentication/synchronization, receipt lookup and explicit uncertain
-outcome acknowledgement before new-ID repair. Full qualification and independent
-acceptance remain separate gates.
+outcome acknowledgement before new-ID repair. This applies to both sends and
+manual retries, including the original send underlying a pending retry. Former
+receipts move to `historicalReceipts`; `receipt` denotes current server history.
+After `reconcile(id)`, synchronize again. A missing receipt is not evidence of
+non-delivery: check the original outcome externally before `acknowledgeUncertain(id)`.
+Unresolved sends cannot be discarded to bypass this check. Review a new message
+or retry explicitly; a subsequent restore invalidates earlier acknowledgements.

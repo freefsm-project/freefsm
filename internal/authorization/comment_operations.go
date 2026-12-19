@@ -172,7 +172,11 @@ func (s *Service) CommentReceipt(ctx context.Context, a Actor, operationID strin
 		return result, ErrNotFound
 	}
 	err := s.transaction(ctx, a, false, func(tx pgx.Tx, p Principal) error {
-		err := tx.QueryRow(ctx, `SELECT coalesce(comment_id,0),code,accepted_at FROM comment_operation_receipts WHERE user_id=$1 AND operation_id=$2 AND client_key=$3`, a.UserID, operationID, a.Channel+":"+a.SessionHash).Scan(&result.CommentID, &result.Code, &result.AcceptedAt)
+		clientKey, err := receiptClientKey(ctx, tx, a, operationID)
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `SELECT coalesce(comment_id,0),code,accepted_at FROM comment_operation_receipts WHERE user_id=$1 AND operation_id=$2 AND client_key=$3`, a.UserID, operationID, clientKey).Scan(&result.CommentID, &result.Code, &result.AcceptedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
