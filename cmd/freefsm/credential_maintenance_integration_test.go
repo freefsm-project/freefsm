@@ -5,17 +5,98 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/freefsm-project/freefsm/internal/credentials"
 	"github.com/freefsm-project/freefsm/internal/database"
 	"github.com/freefsm-project/freefsm/internal/instancecontrol"
 )
+
+func TestWorkflowPreflightPreservesCredentialRemediation(t *testing.T) {
+	binary, env, db := installationFixture(t)
+	ctx := context.Background()
+	legacy := fstest.MapFS{}
+	entries, err := fs.ReadDir(database.MigrationFS(), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Name() >= "044_" || !strings.HasSuffix(entry.Name(), ".up.sql") {
+			continue
+		}
+		data, err := fs.ReadFile(database.MigrationFS(), entry.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacy[entry.Name()] = &fstest.MapFile{Data: data}
+	}
+	if err := database.RunMigrations(ctx, db.Config().ConnString(), legacy); err != nil {
+		t.Fatal(err)
+	}
+	const password = "workflow-legacy-canary"
+	if _, err := db.Exec(ctx, `UPDATE company_settings SET smtp_password=$1`, password); err != nil {
+		t.Fatal(err)
+	}
+	state := t.TempDir()
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	env = append(env, "FREEFSM_STATE_DIR="+state, "FREEFSM_CREDENTIAL_KEYS="+key)
+	report := filepath.Join(t.TempDir(), "workflow.json")
+	if _, err := runInstallationCLI(binary, env, "", "-workflow-preflight", report); err != nil {
+		t.Fatalf("legacy workflow review: %v", err)
+	}
+	data, err := os.ReadFile(report)
+	var inventory database.WorkflowPreflight
+	if err != nil || json.Unmarshal(data, &inventory) != nil || inventory.Snapshot == "" || bytes.Contains(data, []byte(password)) {
+		t.Fatal("missing or unsafe workflow evidence")
+	}
+	if _, err := runInstallationCLI(binary, env, "", "-workflow-preflight", report); err == nil {
+		t.Fatal("workflow review overwrote existing evidence")
+	}
+	if _, err := os.Lstat(filepath.Join(state, "maintenance")); !os.IsNotExist(err) {
+		t.Error("workflow review published a maintenance decision before credential remediation")
+	}
+	var rows []database.CredentialStatus
+	cmd := exec.Command(binary, "-credentials", "inventory")
+	cmd.Dir, cmd.Env = filepath.Dir(binary), env
+	out, err := cmd.Output()
+	if err != nil || json.Unmarshal(out, &rows) != nil || len(rows) != 1 || rows[0].State != "requires-provenance" {
+		t.Fatal("workflow review blocked legacy credential inventory")
+	}
+	review, err := json.Marshal([]database.LegacyCredentialReview{{ID: rows[0].ID, Revision: rows[0].Revision, Source: "pre-v1-smtp-plaintext", ExpectedPassword: password}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runInstallationCLI(binary, env, string(review), "-credentials", "migrate"); err != nil {
+		t.Fatal("workflow review blocked legacy credential migration")
+	}
+	var unchanged bool
+	if err := db.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM schema_migrations WHERE name>='044_')`).Scan(&unchanged); err != nil || !unchanged {
+		t.Fatal("workflow review or credential maintenance migrated the application")
+	}
+	journal := filepath.Join(state, "backup", "journal.json")
+	if err := os.WriteFile(journal, []byte("unfinished"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runInstallationCLI(binary, env, "", "-workflow-preflight", report+".blocked"); err == nil {
+		t.Fatal("workflow review inspected an unresolved restore")
+	}
+	if _, err := os.Lstat(report + ".blocked"); !os.IsNotExist(err) {
+		t.Fatal("workflow review published evidence from an unresolved restore")
+	}
+	if data, err := os.ReadFile(journal); err != nil || string(data) != "unfinished" {
+		t.Fatal("workflow review changed restore evidence")
+	}
+	if _, err := os.Lstat(filepath.Join(state, "maintenance")); !os.IsNotExist(err) {
+		t.Fatal("workflow review published an admission decision")
+	}
+}
 
 func TestReviewedCredentialLifecycleCLI(t *testing.T) {
 	binary, env, db := installationFixture(t)
@@ -100,23 +181,49 @@ func TestReviewedCredentialLifecycleCLI(t *testing.T) {
 	if !bytes.Contains(busy, []byte(instancecontrol.ErrOperationBusy.Error())) {
 		t.Fatal("command bypassed backup operation lock")
 	}
-	if err := control.KeepClosed(); err != nil {
+	// A closed installation can only reopen through verified startup. Exercise
+	// it separately from the never-started legacy installation below.
+	closedDir := t.TempDir()
+	closedControl, err := instancecontrol.New(closedDir)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if err := closedControl.KeepClosed(); err != nil {
+		t.Fatal(err)
+	}
+	originalEnv := env
+	env = append(env, "FREEFSM_STATE_DIR="+closedDir)
 	closed := run("inventory", ring, "", false)
+	env = originalEnv
 	if !bytes.Contains(closed, []byte(instancecontrol.ErrMaintenance.Error())) {
 		t.Fatal("command bypassed persistent maintenance marker")
 	}
-	if _, err := os.Stat(filepath.Join(stateDir, "maintenance")); err != nil {
+	if _, err := os.Stat(filepath.Join(closedDir, "maintenance")); err != nil {
 		t.Fatal("command removed persistent maintenance marker")
-	}
-	if err := control.ClearMaintenance(); err != nil {
-		t.Fatal(err)
 	}
 	// A restore can crash after publishing its journal but before publishing
 	// the maintenance marker. The CLI must not initiate recovery or proceed.
 	backupState := filepath.Join(stateDir, "backup")
 	if err := os.MkdirAll(backupState, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Completed legacy restores retained the generation but removed their
+	// journal and maintenance marker. Corrupt or pending evidence still blocks.
+	generation := filepath.Join(backupState, "schema-generation.json")
+	if err := os.WriteFile(generation, []byte(`"invalid"`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("inventory", ring, "", false)
+	generationData := []byte(`"` + strings.Repeat("ab", 32) + `"`)
+	if err := os.WriteFile(generation, generationData, 0600); err != nil {
+		t.Fatal(err)
+	}
+	pending := filepath.Join(backupState, "pending-activity.json")
+	if err := os.WriteFile(pending, []byte("pending"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("inventory", ring, "", false)
+	if err := os.Remove(pending); err != nil {
 		t.Fatal(err)
 	}
 	journal := filepath.Join(backupState, "journal.json")
@@ -137,6 +244,9 @@ func TestReviewedCredentialLifecycleCLI(t *testing.T) {
 	}
 	if failure := run("", ring, "", false); !bytes.Contains(failure, []byte("-credentials inventory")) {
 		t.Fatal("normal startup did not reject unresolved legacy row with remediation")
+	}
+	if _, err := os.Lstat(filepath.Join(stateDir, "maintenance")); !os.IsNotExist(err) {
+		t.Fatal("legacy credential rejection left the operator locked out of remediation")
 	}
 	var untouched bool
 	if err := db.QueryRow(ctx, `SELECT to_regclass('schema_migrations') IS NULL`).Scan(&untouched); err != nil || !untouched {
@@ -197,6 +307,9 @@ func TestReviewedCredentialLifecycleCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	run("migrate", ring, encode(r), true)
+	if data, err := os.ReadFile(generation); err != nil || !bytes.Equal(data, generationData) {
+		t.Fatal("credential maintenance changed the legacy restore generation")
+	}
 	run("migrate", ring, encode(r), false) // A completed review cannot replay.
 	if values()[1] != original {
 		t.Fatal("legacy migration rewrote an already-encrypted row")

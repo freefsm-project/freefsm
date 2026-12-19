@@ -34,6 +34,35 @@ func seedActivityActor(t *testing.T, m *Manager, id int64, name string) Activity
 	return ActivityActor{ID: id, CompanyID: id, Name: name, CompanyName: name}
 }
 
+func checkInterruptedRestore(t *testing.T, dst *Manager, actor ActivityActor, id string) {
+	t.Helper()
+	ctx := t.Context()
+	next := statusRestart(t, dst)
+	defer next.Shutdown()
+	op, err := next.StatusCapability(id)
+	if err != nil || op.Kind != "restore" || op.Phase != "recovery-required" || op.Outcome != "" {
+		t.Fatalf("interrupted status before recovery: %+v %v", op, err)
+	}
+	runCrashChild(t, dst, "", "recover", "")
+	op, err = next.Status(actor.ID, id)
+	if err != nil || op.Kind != "restore" || op.Phase != "failed" || op.Outcome != "no-replacement" || op.Release != "verified-open" {
+		t.Fatalf("interrupted restore did not bind to verified release: %+v %v", op, err)
+	}
+	runCrashChild(t, dst, "", "recover", "")
+	assertCrashState(t, dst, "destination")
+	c, err := dst.connect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(ctx)
+	var ok bool
+	if err := c.QueryRow(ctx, `SELECT count(*)=2 AND count(*) FILTER (WHERE action='restore_started')=1
+		AND count(*) FILTER (WHERE action='restore_failed')=1 AND bool_and(metadata->>'actor_name'=$1)
+		FROM activity_logs WHERE action LIKE 'restore_%'`, actor.Name).Scan(&ok); err != nil || !ok {
+		t.Fatalf("interrupted attempt not replayed exactly once: %v", err)
+	}
+}
+
 func TestRestoreActivityDurablePublication(t *testing.T) {
 	fixture := newCrashFixture(t)
 	ctx := context.Background()
@@ -44,7 +73,7 @@ func TestRestoreActivityDurablePublication(t *testing.T) {
 		t.Fatal(err)
 	}
 	archive := createCrashArchive(t, src)
-	for _, scenario := range []string{"collision-publication-failure", "missing-actor-postpublication-crash", "rollback"} {
+	for _, scenario := range []string{"collision-publication-failure", "missing-actor-postpublication-crash", "rollback", "shutdown-during-drain", "kill-after-acceptance"} {
 		t.Run(scenario, func(t *testing.T) {
 			dst := fixture.manager(t, "destination")
 			id := int64(1)
@@ -64,6 +93,11 @@ func TestRestoreActivityDurablePublication(t *testing.T) {
 			prior.Actor = actor
 			if err := dst.cfg.ActivitySink(ctx, prior); err != nil {
 				t.Fatal(err)
+			}
+			if scenario == "kill-after-acceptance" {
+				id := runCrashChild(t, dst, archive, "restore", "restore-dispatch")
+				checkInterruptedRestore(t, dst, actor, id)
+				return
 			}
 			f, err := os.Open(archive)
 			if err != nil {
@@ -85,13 +119,40 @@ func TestRestoreActivityDurablePublication(t *testing.T) {
 				}
 				return nil
 			}
+			if scenario == "shutdown-during-drain" {
+				_, release, err := dst.cfg.Control.Enter(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+				if _, err := dst.StartRestoreFor(ctx, actor, op.ID, "destination", "destination"); err != nil {
+					t.Fatal(err)
+				}
+				deadline := time.Now().Add(5 * time.Second)
+				for {
+					_, leave, err := dst.cfg.Control.Enter(ctx)
+					if err != nil {
+						break
+					}
+					leave()
+					if time.Now().After(deadline) {
+						t.Fatal("restore did not close admission")
+					}
+					time.Sleep(time.Millisecond)
+				}
+				dst.Shutdown()
+				release()
+				assertCrashMaintenance(t, dst)
+				checkInterruptedRestore(t, dst, actor, op.ID)
+				return
+			}
 			op, err = dst.StartRestoreFor(ctx, actor, op.ID, "destination", "destination")
 			if err != nil {
 				t.Fatal(err)
 			}
 			op = awaitOperation(t, dst, actor.ID, op.ID)
-			if scenario != "rollback" && op.Phase != "complete" {
-				t.Fatalf("committed restore marked failed: %+v", op)
+			if scenario != "rollback" && (op.Phase != "recovery-required" || op.Release != "unresolved") {
+				t.Fatalf("committed but unreleased restore must remain unresolved: %+v", op)
 			}
 			if scenario == "rollback" && op.Phase != "failed" {
 				t.Fatalf("rollback status: %+v", op)

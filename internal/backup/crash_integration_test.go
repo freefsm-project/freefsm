@@ -7,15 +7,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
+	"testing/fstest"
 	"time"
 
+	"github.com/freefsm-project/freefsm/internal/config"
 	"github.com/freefsm-project/freefsm/internal/database"
+	"github.com/freefsm-project/freefsm/internal/emailpolicy"
 	"github.com/freefsm-project/freefsm/internal/instancecontrol"
 	"github.com/freefsm-project/freefsm/internal/services"
 	"github.com/jackc/pgx/v5"
@@ -66,9 +71,17 @@ func TestBackupCrashChild(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	m.checkpoint = func(point string) error {
-		if point == spec.Checkpoint {
-			if e := atomicJSON(spec.Ready, point); e != nil {
+	committed := false
+	accepted := make(chan struct{})
+	checkpoint := func(point string) error {
+		if point == "committed-durable" {
+			committed = true
+		}
+		if point == spec.Checkpoint || (committed && spec.Checkpoint == "selected-status-directory-sync" && point == "status-directory-sync") {
+			if point == "restore-dispatch" {
+				<-accepted // Kill only once the caller has observed queued acceptance.
+			}
+			if e := atomicJSON(spec.Ready, spec.Checkpoint); e != nil {
 				return e
 			}
 			select {}
@@ -76,6 +89,7 @@ func TestBackupCrashChild(t *testing.T) {
 		return nil
 	}
 	if spec.Mode == "recover" {
+		m.checkpoint = checkpoint
 		if spec.Archive != "" {
 			t.Fatal("recovery must not receive an archive")
 		}
@@ -87,6 +101,15 @@ func TestBackupCrashChild(t *testing.T) {
 	}
 	if e = m.Recover(context.Background()); e != nil {
 		t.Fatal(e)
+	}
+	m.checkpoint = checkpoint
+	if spec.Mode == "backup" {
+		op, err := m.StartBackupFor(ActivityActor{ID: 1, Name: "Administrator"}, "source", crashArchivePassword)
+		if err != nil {
+			t.Fatal(err)
+		}
+		op = awaitOperation(t, m, 1, op.ID)
+		t.Fatalf("backup reached terminal phase instead of crash barrier: %+v", op)
 	}
 	f, e := os.Open(spec.Archive)
 	if e != nil {
@@ -102,11 +125,25 @@ func TestBackupCrashChild(t *testing.T) {
 	if op.Phase != "ready" {
 		t.Fatalf("stage: %+v", op)
 	}
+	if e = atomicJSON(spec.Ready+".operation", op.ID); e != nil {
+		t.Fatal(e)
+	}
 	op, e = m.StartRestoreFor(context.Background(), actor, op.ID, "destination", "destination")
 	if e != nil {
 		t.Fatal(e)
 	}
+	if spec.Checkpoint == "restore-dispatch" && op.Phase != "queued" {
+		t.Fatalf("expected queued acceptance, got %+v", op)
+	}
+	close(accepted)
 	op = awaitOperation(t, m, 1, op.ID)
+	if spec.Mode == "restore-complete" && op.Phase == "complete" {
+		m.Shutdown()
+		if e = atomicJSON(spec.Ready, "complete"); e != nil {
+			t.Fatal(e)
+		}
+		return
+	}
 	t.Fatalf("restore unexpectedly reached terminal phase instead of crash barrier: %+v", op)
 }
 
@@ -121,7 +158,7 @@ func awaitOperation(t *testing.T, m *Manager, actor int64, id string) Operation 
 		if e != nil {
 			t.Fatal(e)
 		}
-		if op.Phase == "ready" || op.Phase == "complete" || op.Phase == "failed" {
+		if op.Phase == "ready" || op.Phase == "complete" || op.Phase == "failed" || op.Phase == "recovery-required" {
 			m.wg.Wait() // terminal status is published immediately before releasing the flock
 			return op
 		}
@@ -151,7 +188,35 @@ func newCrashFixture(t *testing.T) *crashFixture {
 	t.Cleanup(func() { _ = c.Close(context.Background()) })
 	return &crashFixture{c, url}
 }
-func (f *crashFixture) manager(t *testing.T, label string) *Manager {
+func (f *crashFixture) manager(t *testing.T, label string, legacy ...bool) *Manager {
+	return f.managerAt(t, label, t.TempDir(), false, legacy...)
+}
+
+// Build a contiguous pre-policy installation even when later migrations exist.
+func prePolicyMigrations(t *testing.T) fs.FS {
+	t.Helper()
+	source := database.MigrationFS()
+	names, err := fs.Glob(source, "*.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := fstest.MapFS{}
+	for _, name := range names {
+		if name >= "127_" {
+			break
+		}
+		data, err := fs.ReadFile(source, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		legacy[name] = &fstest.MapFile{Data: data}
+	}
+	return legacy
+}
+
+// Persistent fixtures are opt-in callers' responsibility; their fresh guest is
+// discarded after qualification instead of deleting resources at test exit.
+func (f *crashFixture) managerAt(t *testing.T, label, root string, persistent bool, legacy ...bool) *Manager {
 	t.Helper()
 	ctx := context.Background()
 	name := fmt.Sprintf("crash_%d", time.Now().UnixNano())
@@ -162,20 +227,22 @@ func (f *crashFixture) manager(t *testing.T, label string) *Manager {
 	if _, e := f.admin.Exec(ctx, "CREATE DATABASE "+ident+" OWNER "+ident+" TEMPLATE template0 ENCODING 'UTF8'"); e != nil {
 		t.Fatal(e)
 	}
-	t.Cleanup(func() {
-		if _, e := f.admin.Exec(ctx, "DROP DATABASE "+ident+" WITH (FORCE)"); e != nil {
-			t.Error(e)
-		}
-		if _, e := f.admin.Exec(ctx, "DROP ROLE "+ident); e != nil {
-			t.Error(e)
-		}
-	})
+	if !persistent {
+		t.Cleanup(func() {
+			if _, e := f.admin.Exec(ctx, "DROP DATABASE "+ident+" WITH (FORCE)"); e != nil {
+				t.Error(e)
+			}
+			if _, e := f.admin.Exec(ctx, "DROP ROLE "+ident); e != nil {
+				t.Error(e)
+			}
+		})
+	}
 	parsed, e := pgx.ParseConfig(f.adminURL)
 	if e != nil {
 		t.Fatal(e)
 	}
-	dsn := fmt.Sprintf("postgres://%s@%s:%d/%s?sslmode=disable", name, parsed.Host, parsed.Port, name)
-	root := t.TempDir()
+	// Admission binds the exact DSN at bootstrap, including the empty password.
+	dsn := (&config.Config{DBHost: parsed.Host, DBPort: int(parsed.Port), DBName: name, DBUser: name}).DSN()
 	c, e := instancecontrol.New(filepath.Join(root, "state"))
 	if e != nil {
 		t.Fatal(e)
@@ -185,9 +252,11 @@ func (f *crashFixture) manager(t *testing.T, label string) *Manager {
 		t.Fatal(e)
 	}
 	t.Cleanup(m.Shutdown)
-	if e = m.Recover(ctx); e != nil {
+	startup, e := m.BeginStartup(ctx)
+	if e != nil {
 		t.Fatal(e)
 	}
+	defer startup.Close()
 	if e = os.MkdirAll(m.cfg.UploadDir, 0700); e != nil {
 		t.Fatal(e)
 	}
@@ -196,8 +265,26 @@ func (f *crashFixture) manager(t *testing.T, label string) *Manager {
 		t.Fatal(e)
 	}
 	defer db.Close()
-	if e = db.Migrate(ctx, os.DirFS("../database/migrations")); e != nil {
+	prePolicy := len(legacy) != 0 && legacy[0]
+	migrations := database.MigrationFS()
+	if prePolicy {
+		migrations = prePolicyMigrations(t)
+	}
+	if e = db.Migrate(ctx, migrations); e != nil {
 		t.Fatal(e)
+	}
+	if !prePolicy {
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if err = emailpolicy.Import(ctx, tx, c.LegacyEmailDisabled); err != nil {
+			t.Fatal(err)
+		}
+		if err = tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, e = db.Pool.Exec(ctx, `CREATE TABLE public.engine_crash_probe (id bigserial PRIMARY KEY, value text NOT NULL)`); e != nil {
 		t.Fatal(e)
@@ -209,6 +296,9 @@ func (f *crashFixture) manager(t *testing.T, label string) *Manager {
 		if e = os.WriteFile(filepath.Join(m.cfg.UploadDir, name), []byte(label+":"+name), 0600); e != nil {
 			t.Fatal(e)
 		}
+	}
+	if e = startup.Finish(ctx); e != nil {
+		t.Fatal(e)
 	}
 	return m
 }
@@ -261,7 +351,7 @@ func stageCrashArchive(t *testing.T, m *Manager, p string) Operation {
 	return op
 }
 
-func runCrashChild(t *testing.T, m *Manager, archive, mode, checkpoint string, beforeKill ...func()) {
+func runCrashChild(t *testing.T, m *Manager, archive, mode, checkpoint string, beforeKill ...func()) string {
 	t.Helper()
 	dir := t.TempDir()
 	spec := crashChildSpec{DSN: m.cfg.DSN, UploadDir: m.cfg.UploadDir, StateDir: m.cfg.StateDir, Archive: archive, Mode: mode, Checkpoint: checkpoint, Ready: filepath.Join(dir, "ready.json"), Activity: m.cfg.ActivitySink != nil}
@@ -317,7 +407,14 @@ func runCrashChild(t *testing.T, m *Manager, archive, mode, checkpoint string, b
 				if !ok || status.Signal() != syscall.SIGKILL {
 					t.Fatalf("child not SIGKILLed: %v", e)
 				}
-				return
+				var id string
+				if mode == "restore" {
+					b, err := os.ReadFile(spec.Ready + ".operation")
+					if err != nil || json.Unmarshal(b, &id) != nil || id == "" {
+						t.Fatalf("missing original operation capability: %v", err)
+					}
+				}
+				return id
 			}
 		}
 		select {
@@ -326,7 +423,7 @@ func runCrashChild(t *testing.T, m *Manager, archive, mode, checkpoint string, b
 			if checkpoint != "" || e != nil {
 				t.Fatalf("child exited before expected checkpoint %q: %v\n%s", checkpoint, e, output.String())
 			}
-			return
+			return ""
 		case <-deadline.C:
 			t.Fatalf("child did not reach %q\n%s", checkpoint, output.String())
 		case <-ticker.C:
@@ -388,11 +485,9 @@ func TestProcessCrashAndRepeatedInterruptedRollback(t *testing.T) {
 			dst := f.manager(t, "destination")
 			ctx := context.Background()
 			if checkpoint == "database-dropped" {
-				if e := dst.cfg.Control.DisableEmail(); e != nil {
-					t.Fatal(e)
-				}
+				disableCrashEmail(t, dst)
 			}
-			priorEmail := dst.cfg.Control.EmailDisabled()
+			priorEmail := crashEmailDisabled(t, dst)
 			runCrashChild(t, dst, archive, "restore", checkpoint)
 			original := recoveryEvidence(t, dst)
 			// Establish that this was an actual partial native restore, not just a
@@ -449,7 +544,7 @@ func TestProcessCrashAndRepeatedInterruptedRollback(t *testing.T) {
 			}
 			runCrashChild(t, dst, "", "recover", "")
 			assertCrashState(t, dst, "destination")
-			if dst.cfg.Control.EmailDisabled() != priorEmail {
+			if crashEmailDisabled(t, dst) != priorEmail {
 				t.Fatal("rollback failed to restore prior email gate")
 			}
 			if _, e = os.Stat(dst.journalPath()); !errors.Is(e, os.ErrNotExist) {
@@ -479,7 +574,7 @@ func TestProcessCrashAfterCommitAndDuringCleanup(t *testing.T) {
 		t.Run(point, func(t *testing.T) {
 			dst := f.manager(t, "destination")
 			seedCrashSessions(t, dst, "destination")
-			if dst.cfg.Control.EmailDisabled() {
+			if crashEmailDisabled(t, dst) {
 				t.Fatal("fixture must start with email enabled")
 			}
 			runCrashChild(t, dst, archive, "restore", point)
@@ -578,7 +673,7 @@ func assertCommittedCrashState(t *testing.T, m *Manager) {
 	if err != nil || total != 2 || protected != 2 || sourceWeb != 1 || sourceMobile != 1 {
 		t.Fatalf("committed session protections lost: total=%d protected=%d web=%d mobile=%d err=%v", total, protected, sourceWeb, sourceMobile, err)
 	}
-	if !m.cfg.Control.EmailDisabled() {
+	if !crashEmailDisabled(t, m) {
 		t.Fatal("committed email gate reopened")
 	}
 }
@@ -631,6 +726,11 @@ func TestAsyncFailuresAreActionableAndSanitized(t *testing.T) {
 	t.Run("release-mismatch", func(t *testing.T) {
 		cfg := m.cfg
 		cfg.Version = "v9.9.9"
+		var e error
+		cfg.Control, e = instancecontrol.New(cfg.StateDir)
+		if e != nil {
+			t.Fatal(e)
+		}
 		other, e := New(cfg)
 		if e != nil {
 			t.Fatal(e)
@@ -714,7 +814,7 @@ func TestStagedRestoreCannotOverwriteFailedRecovery(t *testing.T) {
 	}
 	a = awaitOperation(t, dst, 1, a.ID)
 	dst.wg.Wait()
-	if a.Phase != "failed" || a.Failure.Category != FailureRecoveryRequired {
+	if a.Phase != "recovery-required" || a.Failure.Category != FailureRecoveryRequired {
 		t.Fatalf("first restore failure: %+v", a)
 	}
 	journalBefore := recoveryEvidence(t, dst)
@@ -740,7 +840,7 @@ func TestStagedRestoreCannotOverwriteFailedRecovery(t *testing.T) {
 	if _, e := dst.StartRestore(context.Background(), 1, b.ID, "destination", "destination"); !errors.Is(e, ErrRecoveryRequired) {
 		t.Fatalf("second restore did not reject outstanding recovery: %v", e)
 	}
-	if got, e := dst.Status(1, b.ID); e != nil || got != b {
+	if got, e := dst.Status(1, b.ID); e != nil || !reflect.DeepEqual(got, b) {
 		t.Fatalf("second staged operation changed: %+v %v", got, e)
 	}
 	if after := recoveryEvidence(t, dst); !bytes.Equal(after, journalBefore) {

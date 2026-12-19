@@ -86,6 +86,11 @@ const { chromium } = require('playwright-core');
     await destination.locator('#backup-restore [name=confirmation]').fill('Instance 1');
     const restoreStart = Date.now();
     await destination.locator('#backup-restore button').click();
+    await destination.waitForFunction(() => document.querySelector('#backup-progress a[href="/login"]') ||
+      document.querySelector('#backup-restore button:enabled') ||
+      /recovery-required/.test(document.querySelector('#backup-progress').textContent));
+    assert.equal(await destination.locator('#backup-progress a[href="/login"]').isVisible(), true,
+      await destination.locator('#backup-progress').textContent());
     await destination.locator('#backup-progress a[href="/login"]').waitFor();
     measurements.restoreSeconds = (Date.now() - restoreStart) / 1000;
     assert.ok(measurements.statusCalls > 0, 'real capability polling required');
@@ -102,6 +107,7 @@ const { chromium } = require('playwright-core');
       const token = document.querySelector('input[name=csrf_token]').value;
       const response = await fetch('/settings/test-email', {
         method: 'POST', headers: { 'X-CSRF-Token': token },
+        body: new URLSearchParams({ recipient: 'test@example.test' }),
       });
       return { status: response.status, text: await response.text() };
     });

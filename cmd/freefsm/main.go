@@ -25,6 +25,7 @@ import (
 	"github.com/freefsm-project/freefsm/internal/config"
 	"github.com/freefsm-project/freefsm/internal/database"
 	"github.com/freefsm-project/freefsm/internal/delivery"
+	"github.com/freefsm-project/freefsm/internal/emailpolicy"
 	"github.com/freefsm-project/freefsm/internal/ent"
 	"github.com/freefsm-project/freefsm/internal/exports"
 	"github.com/freefsm-project/freefsm/internal/handlers"
@@ -67,6 +68,9 @@ func run(ctx context.Context, phase *processPhase) (result error) {
 	}
 	if credentialAction != "" && (*workflowPreflight != "" || *seedFlag || *recoverAdmin != "" || flag.NArg() != 0) {
 		return errors.New("-credentials cannot be combined with another operation or positional arguments")
+	}
+	if *workflowPreflight != "" && (*seedFlag || *recoverAdmin != "") {
+		return errors.New("-workflow-preflight cannot be combined with another operation")
 	}
 	if *recoverAdmin != "" && *seedFlag {
 		return errors.New("-recover-admin cannot be combined with -seed")
@@ -131,6 +135,13 @@ func run(ctx context.Context, phase *processPhase) (result error) {
 	if err != nil {
 		return err
 	}
+	if service {
+		release, err := control.ServiceLock()
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
 	var pool *pgxpool.Pool
 	disabledReason := config.BackupDisabledReason()
 	backupConfig := backup.Config{
@@ -161,68 +172,82 @@ func run(ctx context.Context, phase *processPhase) (result error) {
 		return err
 	}
 	if credentialAction != "" {
-		return runCredentialMaintenance(ctx, cfg.DSN(), control, credentialAction, os.Stdin, os.Stdout)
+		return runCredentialMaintenance(ctx, cfg.DSN(), manager, credentialAction, os.Stdin, os.Stdout)
+	}
+	if *workflowPreflight != "" {
+		return manager.WithWorkflowPreflight(ctx, func(ctx context.Context) error {
+			db, err := database.Connect(ctx, cfg.DSN())
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			inventory, err := db.WorkflowPreflight(ctx)
+			if err != nil {
+				return err
+			}
+			file, err := os.OpenFile(*workflowPreflight, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+			if err != nil {
+				return err
+			}
+			encoder := json.NewEncoder(file)
+			encoder.SetIndent("", "  ")
+			if err = encoder.Encode(inventory); err != nil {
+				file.Close()
+				return err
+			}
+			return file.Close()
+		})
+	}
+	if *recoverAdmin == "" {
+		if err := checkInitialCredentials(ctx, cfg.DSN(), control, manager); err != nil {
+			return err
+		}
 	}
 	phase.set("recovery")
-	if err := manager.Recover(ctx); err != nil {
-		return err
-	}
-	// Reserve startup against another process's operation until all migrations,
-	// seed work and client construction are finished. No session access can race.
-	startupUnlock, err := control.OperationLock()
+	startup, err := manager.BeginStartup(ctx)
 	if err != nil {
 		return err
 	}
-	defer startupUnlock()
-	if *recoverAdmin != "" {
-		return recoverAdminPassword(ctx, cfg, control, *recoverAdmin)
-	}
-	startupCtx, startupRelease, err := control.Enter(ctx)
-	if err != nil {
-		return err
-	}
-	defer startupRelease()
-	if err := manager.RefreshConnections(); err != nil {
-		return err
-	}
-
+	defer startup.Close()
+	// Interrupted-restore recovery must precede filesystem initialization. Both
+	// host recovery and normal startup need this root before Finish verifies the
+	// installed instance and opens admission.
 	if err := os.MkdirAll(cfg.UploadDir, 0750); err != nil {
 		slog.Error("create upload directory", "dir", cfg.UploadDir, "error", err)
 		return err
 	}
-	if stat, err := os.Stat(cfg.UploadDir); err != nil || !stat.IsDir() {
+	if stat, err := os.Stat(cfg.UploadDir); err != nil {
 		slog.Error("upload directory not accessible", "dir", cfg.UploadDir, "error", err)
 		return err
+	} else if !stat.IsDir() {
+		return errors.New("upload root is not a directory")
 	}
 	slog.Info("upload directory ready", "dir", cfg.UploadDir)
 
-	db, err := database.Connect(startupCtx, cfg.DSN())
+	if *recoverAdmin != "" {
+		if err := recoverAdminPassword(ctx, cfg, *recoverAdmin); err != nil {
+			return err
+		}
+		if err := startup.Finish(ctx); err != nil {
+			return err
+		}
+		slog.Info("existing Admin password recovered; password change required at next browser login; all sessions and recovery links revoked")
+		return nil
+	}
+	if err := manager.RefreshConnections(); err != nil {
+		return err
+	}
+
+	db, err := database.Connect(ctx, cfg.DSN())
 	if err != nil {
 		slog.Error("database connect", "error", err)
 		return err
 	}
 	defer db.Close()
-	if *workflowPreflight != "" {
-		inventory, err := db.WorkflowPreflight(startupCtx)
-		if err != nil {
-			return err
-		}
-		file, err := os.OpenFile(*workflowPreflight, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err != nil {
-			return err
-		}
-		encoder := json.NewEncoder(file)
-		encoder.SetIndent("", "  ")
-		if err = encoder.Encode(inventory); err != nil {
-			file.Close()
-			return err
-		}
-		return file.Close()
-	}
 	pool = db.Pool
 	slog.Info("database connected")
 	phase.set("preflight")
-	preflightCtx, preflightCancel := context.WithTimeout(startupCtx, 15*time.Second)
+	preflightCtx, preflightCancel := context.WithTimeout(ctx, 15*time.Second)
 	err = db.CheckCompatibility(preflightCtx)
 	preflightCancel()
 	if err != nil {
@@ -232,24 +257,42 @@ func run(ctx context.Context, phase *processPhase) (result error) {
 		return err
 	}
 
-	integrationWarnings, err := db.IntegrationPreflight(startupCtx)
+	integrationWarnings, err := db.IntegrationPreflight(ctx)
 	if err != nil {
 		return err
 	}
 	for _, warning := range integrationWarnings {
 		slog.Warn("integration preflight", "review", warning)
 	}
-	if err := db.CheckMigrationSource(startupCtx); err != nil {
+	if err := db.CheckMigrationSource(ctx); err != nil {
 		return err
 	}
 	phase.set("migration")
-	if err := db.Migrate(startupCtx, database.MigrationFS()); err != nil {
+	if err := db.Migrate(ctx, database.MigrationFS()); err != nil {
 		slog.Error("database migrate", "error", err)
 		return err
 	}
 	slog.Info("database migrations applied")
+	policyTx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer policyTx.Rollback(context.Background())
+	if err := emailpolicy.Import(ctx, policyTx, control.LegacyEmailDisabled); err != nil {
+		return err
+	}
+	if err := policyTx.Commit(ctx); err != nil {
+		return err
+	}
+	control.SetEmailPolicy(func(ctx context.Context) (bool, error) {
+		if err := manager.RefreshConnections(); err != nil {
+			return false, err
+		}
+		policy, err := emailpolicy.Read(ctx, db.Pool, false)
+		return policy.Enabled, err
+	})
 	if *migrateOnly {
-		return nil
+		return startup.Finish(ctx)
 	}
 
 	if *seedFlag {
@@ -260,12 +303,12 @@ func run(ctx context.Context, phase *processPhase) (result error) {
 		}
 		entClient := ent.NewClient(ent.Driver(entsql.OpenDB(dialect.Postgres, sqldb)))
 		defer entClient.Close()
-		if err := database.Seed(startupCtx, entClient); err != nil {
+		if err := database.Seed(ctx, entClient); err != nil {
 			slog.Error("seed demo data", "error", err)
 			return err
 		}
 		slog.Info("demo data seeded successfully")
-		return nil
+		return startup.Finish(ctx)
 	}
 
 	sessions := services.NewSessionService(db.Pool)
@@ -306,8 +349,7 @@ func run(ctx context.Context, phase *processPhase) (result error) {
 		instanceRoutes{control: control, refresh: manager.RefreshConnections, backup: backupRouter, apiOrigins: cfg.API.CORSOrigins, lifetime: workCtx},
 	)
 
-	workerEmail := services.NewEmailService(services.NewCompanySettingsService(entClient))
-	workerEmail.SetInstanceControl(control)
+	workerEmail := services.NewControlledEmailService(services.NewCompanySettingsService(entClient), control)
 	worker := &delivery.Worker{
 		Service: deliveryService,
 		Sender:  delivery.NewSMTPSender(workerEmail),
@@ -324,8 +366,10 @@ func run(ctx context.Context, phase *processPhase) (result error) {
 		}
 		return errors.New("cannot bind FREEFSM_ADDR; check the TCP address, port availability and service permissions")
 	}
-	startupRelease()
-	startupUnlock()
+	if err := startup.Finish(ctx); err != nil {
+		listener.Close()
+		return err
+	}
 	srv.BaseContext = func(net.Listener) context.Context { return workCtx }
 	var workers sync.WaitGroup
 	startWorker := func(name string, run func(context.Context) error) {

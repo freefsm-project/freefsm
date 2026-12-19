@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
 	"syscall"
 
 	"github.com/freefsm-project/freefsm/internal/backup"
@@ -35,7 +34,28 @@ func readCredentialReview(input *os.File) ([]database.LegacyCredentialReview, er
 	return reviews, nil
 }
 
-func runCredentialMaintenance(ctx context.Context, dsn string, control *instancecontrol.Control, action string, input *os.File, output io.Writer) error {
+// A legacy operator must be able to follow the preflight remediation without
+// opening an unmigrated instance. Check before publishing the first closure;
+// startup repeats the check under its exclusive lease before any migration.
+func checkInitialCredentials(ctx context.Context, dsn string, control *instancecontrol.Control, manager *backup.Manager) error {
+	unlock, err := control.OperationLock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if !manager.BeforeVerifiedAdmission() {
+		return nil
+	}
+	db, err := database.Connect(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	_, err = db.IntegrationPreflight(ctx)
+	return err
+}
+
+func runCredentialMaintenance(ctx context.Context, dsn string, manager *backup.Manager, action string, input *os.File, output io.Writer) error {
 	var reviews []database.LegacyCredentialReview
 	switch action {
 	case "inventory", "rotate", "verify-active":
@@ -48,40 +68,22 @@ func runCredentialMaintenance(ctx context.Context, dsn string, control *instance
 	default:
 		return errors.New("use -credentials inventory, migrate, rotate, or verify-active")
 	}
-	// Do not run backup recovery, remove a crash-left maintenance marker, or
-	// migrate application schemas as a side effect of credential maintenance.
-	unlock, err := control.OperationLock()
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	// Recover owns these durable records; it can be interrupted after writing
-	// a journal but before closing admission. Never open it here or guess which
-	// database generation is authoritative. Lstat includes dangling links.
-	for _, name := range []string{"journal.json", "pending-activity.json"} {
-		if _, err := os.Lstat(filepath.Join(control.StateDir(), "backup", name)); !errors.Is(err, os.ErrNotExist) {
-			return backup.ErrRecoveryRequired
+	return manager.WithOperatorAccess(ctx, func(ctx context.Context) error {
+		db, err := database.Connect(ctx, dsn)
+		if err != nil {
+			return errors.New("credential maintenance cannot connect; check destination database configuration")
 		}
-	}
-	ctx, release, err := control.Enter(ctx)
-	if err != nil {
-		return err
-	}
-	defer release()
-	db, err := database.Connect(ctx, dsn)
-	if err != nil {
-		return errors.New("credential maintenance cannot connect; check destination database configuration")
-	}
-	defer db.Close()
-	if err := db.CheckCompatibility(ctx); err != nil {
-		return err
-	}
-	status, err := db.CredentialMaintenance(ctx, action, reviews)
-	if err != nil {
-		return err
-	}
-	if action == "inventory" {
-		return json.NewEncoder(output).Encode(status)
-	}
-	return nil
+		defer db.Close()
+		if err := db.CheckCompatibility(ctx); err != nil {
+			return err
+		}
+		status, err := db.CredentialMaintenance(ctx, action, reviews)
+		if err != nil {
+			return err
+		}
+		if action == "inventory" {
+			return json.NewEncoder(output).Encode(status)
+		}
+		return nil
+	})
 }

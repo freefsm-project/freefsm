@@ -8,6 +8,7 @@ import (
 
 	"github.com/freefsm-project/freefsm/internal/authorization"
 	"github.com/freefsm-project/freefsm/internal/credentials"
+	"github.com/freefsm-project/freefsm/internal/emailpolicy"
 	"github.com/freefsm-project/freefsm/internal/instancecontrol"
 	"github.com/freefsm-project/freefsm/internal/saveaction"
 	"github.com/freefsm-project/freefsm/internal/services"
@@ -27,18 +28,24 @@ func (h *integrationHandler) enableEmail(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Email gate unavailable", 503)
 		return
 	}
-	ctx, release, err := h.control.Enter(r.Context())
+	ctx, release, err := h.control.EnterEmailTransition(r.Context())
 	if err != nil {
 		http.Error(w, "Instance is in maintenance", 503)
 		return
 	}
 	defer release()
 	if err := h.authority.AuthorizeEmailEnable(ctx, authorizationActor(r)); err != nil {
+		var failure *authorization.TransactionFailure
+		if errors.As(err, &failure) && !failure.RolledBack {
+			w.Header().Set("X-FreeFSM-Disposition", "unknown")
+			http.Error(w, "enable_outcome_unknown: Check the same save action before retrying.", http.StatusServiceUnavailable)
+			return
+		}
+		if errors.Is(err, emailpolicy.ErrUnavailable) {
+			http.Error(w, "Email policy unavailable. Check the same save action before retrying.", http.StatusServiceUnavailable)
+			return
+		}
 		authorizationError(w, r, err)
-		return
-	}
-	if err := h.control.EnableEmail(); err != nil {
-		http.Error(w, "Email re-enable could not be persisted; retry after correcting instance storage", 503)
 		return
 	}
 	http.Redirect(w, r, "/settings/mail?flash=Outbound+email+enabled", 303)
@@ -116,7 +123,7 @@ func (h *integrationHandler) settings(w http.ResponseWriter, r *http.Request) {
 	if section == "open-tracking" {
 		manage = p.Allows("security.open_tracking.manage", authorization.Sealed)
 	}
-	render(w, r, templates.IntegrationSettingsPage(section, v, manage, p.Allows("configuration.mail.test", authorization.Configuration), h.email.EmailDisabled(), p.Allows("email.enable", authorization.Sealed)))
+	render(w, r, templates.IntegrationSettingsPage(section, v, manage, p.Allows("configuration.mail.test", authorization.Configuration), string(h.control.EmailStatus(r.Context())), p.Allows("email.enable", authorization.Sealed)))
 }
 
 func (h *integrationHandler) testMail(w http.ResponseWriter, r *http.Request) {
@@ -131,17 +138,20 @@ func (h *integrationHandler) testMail(w http.ResponseWriter, r *http.Request) {
 		authorizationError(w, r, authorization.ErrForbidden)
 		return
 	}
-	if err := h.email.CheckAvailability(r.Context()); err != nil {
-		saveaction.RejectBeforeWrite(r.Context())
-		http.Error(w, "Outbound email is disabled; an Administrator must re-enable email", 503)
-		return
-	}
 	recipients, err := services.ParseEmailList(r.FormValue("recipient"))
 	if err != nil || len(recipients) != 1 {
 		saveaction.RejectBeforeWrite(r.Context())
 		http.Error(w, "Enter one recipient email address", 400)
 		return
 	}
+	ctx, release, err := h.control.EnterEmail(r.Context())
+	if err != nil {
+		saveaction.RejectBeforeWrite(r.Context())
+		http.Error(w, err.Error(), 503)
+		return
+	}
+	defer release()
+	r = r.WithContext(ctx)
 	if err := h.email.ValidateConfiguration(r.Context()); err != nil {
 		saveaction.RejectBeforeWrite(r.Context())
 		http.Error(w, err.Error(), 503)

@@ -122,8 +122,8 @@ func TestArchiveCredentialSyntaxFailsDuringStreaming(t *testing.T) {
 }
 
 func TestOversizeCredentialCaptureAndReviewLeaveInstallationsIntact(t *testing.T) {
-	src, sdb := preflightFixture(t)
-	dst, ddb := preflightFixture(t)
+	src, sdb := credentialRestoreFixture(t)
+	dst, ddb := credentialRestoreFixture(t)
 	ctx := context.Background()
 	const archivePassword = "independent fixture archive password"
 	const sentinel = "destination preserved"

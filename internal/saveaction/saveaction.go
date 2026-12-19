@@ -18,16 +18,18 @@ var ErrIdentity = errors.New("action identity belongs to a different intent")
 
 type key struct{}
 type Action struct {
-	UserID   int64
-	ID       string
-	Revision string
-	Path     string
+	UserID     int64
+	ID         string
+	Revision   string
+	Path       string
+	IntentHash string // trusted admission digest, never a new authorization grant
 	// Outcome is request-local rollback evidence from an installed committing
 	// boundary, not a substitute for the durable receipt.
 	Outcome        *Outcome
 	Atomic         bool
-	NoChange       bool // the installed owning command, not an incidental nested no-op
-	RetryTransient bool // installed atomic command with typed transient failures
+	NoChange       bool   // the installed owning command, not an incidental nested no-op
+	RetryTransient bool   // installed atomic command with typed transient failures
+	ExecutionToken string // nonempty only for an installed durable execution-fenced command
 }
 
 type Outcome struct{ RolledBack, ReadOnly, RejectedBeforeWrite atomic.Bool }
@@ -53,10 +55,25 @@ func ReadOnly(ctx context.Context) {
 // and observed the requested state already holds under its transaction locks.
 func ConfirmNoChange(ctx context.Context, tx pgx.Tx) error {
 	a, ok := ctx.Value(key{}).(Action)
+	if ok && a.ExecutionToken == "" {
+		if err := LockExecution(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if !ok || !a.Atomic || !a.NoChange {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `UPDATE online_save_actions a SET domain_committed_at=clock_timestamp(),domain_outcome='completed' WHERE user_id=$1 AND operation_id=$2 AND domain_committed_at IS NULL AND completed_at IS NULL AND NOT EXISTS(SELECT 1 FROM online_save_effects e WHERE e.user_id=a.user_id AND e.operation_id=a.operation_id)`, a.UserID, a.ID)
+	if a.ExecutionToken != "" {
+		tag, err := tx.Exec(ctx, `UPDATE online_save_actions a SET domain_committed_at=clock_timestamp(),domain_outcome='completed' WHERE user_id=$1 AND operation_id=$2 AND execution_token=$3 AND NOT execution_fenced AND domain_committed_at IS NULL AND completed_at IS NULL AND NOT EXISTS(SELECT 1 FROM online_save_effects e WHERE e.user_id=a.user_id AND e.operation_id=a.operation_id)`, a.UserID, a.ID, a.ExecutionToken)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrExecutionFenced
+		}
+		return nil
+	}
+	_, err := tx.Exec(ctx, `UPDATE online_save_actions a SET domain_committed_at=clock_timestamp(),domain_outcome='completed' WHERE user_id=$1 AND operation_id=$2 AND execution_token IS NULL AND domain_committed_at IS NULL AND completed_at IS NULL AND NOT EXISTS(SELECT 1 FROM online_save_effects e WHERE e.user_id=a.user_id AND e.operation_id=a.operation_id)`, a.UserID, a.ID)
 	return err
 }
 
@@ -72,10 +89,36 @@ func RolledBack(ctx context.Context) {
 // An HTTP dispatch or a read-only transaction cannot produce this confirmation.
 func ConfirmDomain(ctx context.Context, tx pgx.Tx) error {
 	a, ok := ctx.Value(key{}).(Action)
+	if ok && a.ExecutionToken == "" {
+		// A dropped token must not turn a suppressed execution-owned receipt
+		// update into generic success after domain work has already occurred.
+		if err := LockExecution(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if !ok || !a.Atomic {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `UPDATE online_save_actions a SET domain_committed_at=clock_timestamp() WHERE user_id=$1 AND operation_id=$2 AND domain_committed_at IS NULL AND completed_at IS NULL AND EXISTS(SELECT 1 FROM online_save_effects e WHERE e.user_id=a.user_id AND e.operation_id=a.operation_id)`, a.UserID, a.ID)
+	if a.ExecutionToken != "" {
+		if a.NoChange {
+			var sealed bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM online_save_actions a WHERE user_id=$1 AND operation_id=$2 AND execution_token=$3 AND NOT execution_fenced AND domain_committed_at IS NOT NULL AND domain_outcome='completed' AND completed_at IS NULL AND NOT EXISTS(SELECT 1 FROM online_save_effects e WHERE e.user_id=a.user_id AND e.operation_id=a.operation_id))`, a.UserID, a.ID, a.ExecutionToken).Scan(&sealed); err != nil {
+				return err
+			}
+			if sealed {
+				return nil
+			}
+		}
+		tag, err := tx.Exec(ctx, `UPDATE online_save_actions a SET domain_committed_at=clock_timestamp() WHERE user_id=$1 AND operation_id=$2 AND execution_token=$3 AND NOT execution_fenced AND domain_committed_at IS NULL AND completed_at IS NULL AND EXISTS(SELECT 1 FROM online_save_effects e WHERE e.user_id=a.user_id AND e.operation_id=a.operation_id)`, a.UserID, a.ID, a.ExecutionToken)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrExecutionFenced
+		}
+		return nil
+	}
+	_, err := tx.Exec(ctx, `UPDATE online_save_actions a SET domain_committed_at=clock_timestamp() WHERE user_id=$1 AND operation_id=$2 AND execution_token IS NULL AND domain_committed_at IS NULL AND completed_at IS NULL AND EXISTS(SELECT 1 FROM online_save_effects e WHERE e.user_id=a.user_id AND e.operation_id=a.operation_id)`, a.UserID, a.ID)
 	return err
 }
 
@@ -111,8 +154,22 @@ func RecordEffect(ctx context.Context, tx executor, userID int64, action, target
 	if a.UserID != userID {
 		return errors.New("online action actor mismatch")
 	}
-	_, err := tx.Exec(ctx, `INSERT INTO online_save_effects(user_id,operation_id,action,target_type,target_id) VALUES($1,$2,$3,$4,$5)`, a.UserID, a.ID, action, target, id)
-	return err
+	// Serialize evidence insertion with reconciliation even for callers outside
+	// the authorization owner. Installed execution commands already hold this
+	// row before domain locks; the predicate also rejects lost/replaced tokens.
+	tag, err := tx.Exec(ctx, `WITH owned AS (
+		SELECT * FROM online_save_actions WHERE user_id=$1 AND operation_id=$2 FOR UPDATE
+	) INSERT INTO online_save_effects(user_id,operation_id,action,target_type,target_id)
+	SELECT user_id,operation_id,$3,$4,$5 FROM owned
+	WHERE (execution_token IS NULL AND $6='') OR
+	(execution_token=nullif($6,'')::uuid AND $7 AND request_path=$8 AND NOT execution_fenced AND domain_committed_at IS NULL AND completed_at IS NULL)`, a.UserID, a.ID, action, target, id, a.ExecutionToken, a.Atomic, a.Path)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrExecutionFenced
+	}
+	return nil
 }
 
 type Receipt struct {
@@ -157,7 +214,7 @@ func (s Store) Admit(ctx context.Context, a Action, digest, method, path, review
 		return false, ErrIdentity
 	}
 	if a.RetryTransient {
-		tag, err := s.Pool.Exec(ctx, `UPDATE online_save_actions a SET transient_retry=false,response_status=NULL WHERE user_id=$1 AND operation_id=$2 AND transient_retry AND completed_at IS NULL AND domain_committed_at IS NULL AND NOT EXISTS(SELECT 1 FROM online_save_effects e WHERE e.user_id=a.user_id AND e.operation_id=a.operation_id)`, a.UserID, a.ID)
+		tag, err := s.Pool.Exec(ctx, `UPDATE online_save_actions a SET transient_retry=false,response_status=NULL WHERE user_id=$1 AND operation_id=$2 AND execution_token IS NULL AND transient_retry AND completed_at IS NULL AND domain_committed_at IS NULL AND NOT EXISTS(SELECT 1 FROM online_save_effects e WHERE e.user_id=a.user_id AND e.operation_id=a.operation_id)`, a.UserID, a.ID)
 		return tag.RowsAffected() == 1, err
 	}
 	return false, nil
@@ -168,14 +225,19 @@ func (s Store) Receipt(ctx context.Context, a Action) (Receipt, error) {
 	if _, err := uuid.Parse(a.ID); err != nil {
 		return r, ErrIdentity
 	}
-	err := s.Pool.QueryRow(ctx, `SELECT CASE WHEN domain_committed_at IS NOT NULL THEN coalesce(domain_outcome,'saved') ELSE disposition END,location,review_path,request_path,coalesce(response_status,0),(SELECT count(*) FROM online_save_effects e WHERE e.user_id=a.user_id AND e.operation_id=a.operation_id),transient_retry AND completed_at IS NULL AND domain_committed_at IS NULL FROM online_save_actions a WHERE user_id=$1 AND operation_id=$2`, a.UserID, a.ID).Scan(&r.Disposition, &r.Location, &r.ReviewPath, &r.RequestPath, &r.ResponseStatus, &r.CommittedSteps, &r.RetrySameOperation)
+	var executionOwned bool
+	err := s.Pool.QueryRow(ctx, `SELECT CASE WHEN domain_committed_at IS NOT NULL THEN coalesce(domain_outcome,'saved') ELSE disposition END,location,review_path,request_path,coalesce(response_status,0),(SELECT count(*) FROM online_save_effects e WHERE e.user_id=a.user_id AND e.operation_id=a.operation_id),transient_retry AND completed_at IS NULL AND domain_committed_at IS NULL,execution_token IS NOT NULL FROM online_save_actions a WHERE user_id=$1 AND operation_id=$2`, a.UserID, a.ID).Scan(&r.Disposition, &r.Location, &r.ReviewPath, &r.RequestPath, &r.ResponseStatus, &r.CommittedSteps, &r.RetrySameOperation, &executionOwned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return r, nil
 	}
 	if err != nil {
 		return r, err
 	}
-	r.RetrySafe = r.Disposition == "rejected"
+	r.RetrySafe = r.Disposition == "rejected" && !executionOwned
+	if executionOwned {
+		// Only the owning reconciliation command may grant a reviewed retry.
+		r.RetrySameOperation = false
+	}
 	r.InputAccessURL = fmt.Sprintf("/save-actions/%s/input-access", a.ID)
 	rows, err := s.Pool.Query(ctx, `SELECT action,target_type,target_id FROM online_save_effects WHERE user_id=$1 AND operation_id=$2 ORDER BY id`, a.UserID, a.ID)
 	if err != nil {
@@ -200,12 +262,17 @@ func (s Store) Receipt(ctx context.Context, a Action) (Receipt, error) {
 // that later steps in the request completed. HTTP 202 is acceptance, not proof
 // that the asynchronously dispatched command finished.
 func (s Store) Complete(ctx context.Context, a Action, status int, location string, safeBoundary bool) error {
+	// Owning execution-fenced commands reconcile under authority/action/domain
+	// locks. HTTP completion cannot make an uncertain dispatch terminal.
+	if a.ExecutionToken != "" {
+		return nil
+	}
 	rejected := a.Outcome != nil && (safeBoundary && a.Outcome.RolledBack.Load() || a.Outcome.RejectedBeforeWrite.Load())
 	if a.RetryTransient && status >= 500 && rejected {
-		_, err := s.Pool.Exec(ctx, `UPDATE online_save_actions a SET response_status=$3,transient_retry=true WHERE user_id=$1 AND operation_id=$2 AND completed_at IS NULL AND domain_committed_at IS NULL AND NOT EXISTS(SELECT 1 FROM online_save_effects e WHERE e.user_id=a.user_id AND e.operation_id=a.operation_id)`, a.UserID, a.ID, status)
+		_, err := s.Pool.Exec(ctx, `UPDATE online_save_actions a SET response_status=$3,transient_retry=true WHERE user_id=$1 AND operation_id=$2 AND execution_token IS NULL AND completed_at IS NULL AND domain_committed_at IS NULL AND NOT EXISTS(SELECT 1 FROM online_save_effects e WHERE e.user_id=a.user_id AND e.operation_id=a.operation_id)`, a.UserID, a.ID, status)
 		return err
 	}
 	readOnly := a.Outcome != nil && a.Outcome.ReadOnly.Load()
-	_, err := s.Pool.Exec(ctx, `UPDATE online_save_actions a SET response_status=$3,location=$4,completed_at=now(),disposition=CASE WHEN $3>=200 AND $3<400 AND $3<>202 AND EXISTS(SELECT 1 FROM online_save_effects e WHERE e.user_id=a.user_id AND e.operation_id=a.operation_id) THEN 'saved' WHEN $3>=200 AND $3<400 AND $3<>202 AND $6 THEN 'completed' WHEN $3>=400 AND ($5 OR $6) AND NOT EXISTS(SELECT 1 FROM online_save_effects e WHERE e.user_id=a.user_id AND e.operation_id=a.operation_id) THEN 'rejected' ELSE 'review' END WHERE user_id=$1 AND operation_id=$2 AND completed_at IS NULL`, a.UserID, a.ID, status, location, rejected, readOnly)
+	_, err := s.Pool.Exec(ctx, `UPDATE online_save_actions a SET response_status=$3,location=$4,completed_at=now(),disposition=CASE WHEN $3>=200 AND $3<400 AND $3<>202 AND EXISTS(SELECT 1 FROM online_save_effects e WHERE e.user_id=a.user_id AND e.operation_id=a.operation_id) THEN 'saved' WHEN $3>=200 AND $3<400 AND $3<>202 AND $6 THEN 'completed' WHEN $3>=400 AND ($5 OR $6) AND NOT EXISTS(SELECT 1 FROM online_save_effects e WHERE e.user_id=a.user_id AND e.operation_id=a.operation_id) THEN 'rejected' ELSE 'review' END WHERE user_id=$1 AND operation_id=$2 AND execution_token IS NULL AND completed_at IS NULL`, a.UserID, a.ID, status, location, rejected, readOnly)
 	return err
 }

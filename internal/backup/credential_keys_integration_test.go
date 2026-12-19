@@ -12,15 +12,47 @@ import (
 	"time"
 
 	"github.com/freefsm-project/freefsm/internal/credentials"
+	"github.com/freefsm-project/freefsm/internal/database"
+	"github.com/freefsm-project/freefsm/internal/emailpolicy"
 )
+
+func credentialRestoreFixture(t *testing.T) (*Manager, *database.DB) {
+	t.Helper()
+	m, db := preflightFixture(t)
+	ctx := context.Background()
+	startup, err := m.BeginStartup(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer startup.Close()
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := emailpolicy.Import(ctx, tx, m.cfg.Control.LegacyEmailDisabled); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	m.cfg.Control.SetEmailPolicy(func(ctx context.Context) (bool, error) {
+		p, err := m.currentEmailPolicy(ctx)
+		return p.Enabled, err
+	})
+	if err := startup.Finish(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return m, db
+}
 
 func TestRestorePreflightRequiresOriginalProviderKeys(t *testing.T) {
 	const oldKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 	const activeKey = "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 	const password = "previous-installation-smtp-canary"
 	const archivePassword = "independent archive password"
-	src, sourceDB := preflightFixture(t)
-	dst, destinationDB := preflightFixture(t)
+	src, sourceDB := credentialRestoreFixture(t)
+	dst, destinationDB := credentialRestoreFixture(t)
 	ctx := context.Background()
 	var sourceRole, destinationRole string
 	if err := sourceDB.Pool.QueryRow(ctx, "SELECT current_user").Scan(&sourceRole); err != nil {
@@ -215,7 +247,7 @@ func TestRestorePreflightRequiresOriginalProviderKeys(t *testing.T) {
 	if value, err := credentials.Open(stored); err != nil || value != password || os.Getenv("FREEFSM_CREDENTIAL_KEYS") != ring {
 		t.Fatal("restored credential or destination key configuration changed")
 	}
-	if _, err := os.Stat(destOnly); !os.IsNotExist(err) || !dst.cfg.Control.EmailDisabled() {
+	if _, err := os.Stat(destOnly); !os.IsNotExist(err) || !crashEmailDisabled(t, dst) || !dst.cfg.Control.EmailDisabled() {
 		t.Fatal("successful restore did not replace destination files and gate mail")
 	}
 	var restoredRole string

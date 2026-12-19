@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"io"
@@ -163,8 +164,7 @@ func TestShutdownStopsWorkerClaims(t *testing.T) {
 		t.Fatal(err)
 	}
 	refresh := func() error { t.Fatal("stopped worker entered a new claim"); return nil }
-	mail := services.NewEmailService(nil)
-	mail.SetInstanceControl(control)
+	mail := services.NewControlledEmailService(nil, control)
 	documents := delivery.New(nil, "")
 	documents.SetInstanceControl(control)
 	documents.SetBeforeWork(refresh)
@@ -183,6 +183,12 @@ func TestShutdownStopsWorkerClaims(t *testing.T) {
 	}
 }
 
+func admissionClosed(state string) bool {
+	var marker struct{ Decision string }
+	data, err := os.ReadFile(filepath.Join(state, "maintenance"))
+	return err == nil && json.Unmarshal(data, &marker) == nil && marker.Decision == "closed"
+}
+
 // Exercise the real service startup under an admitted operation. Recovery
 // persists its maintenance marker before waiting; cancellation must retain that
 // gate and release the operation lock, without starting migrations or workers.
@@ -198,6 +204,7 @@ func TestShutdownDuringStartupRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	bootstrapRouteAdmission(t, control)
 	_, release, err := control.Enter(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -218,15 +225,14 @@ func TestShutdownDuringStartupRecovery(t *testing.T) {
 			})
 		}()
 		synctest.Wait()
-		marker := filepath.Join(state, "maintenance")
-		if _, err := os.Stat(marker); err != nil {
-			t.Errorf("recovery did not reach maintenance drain: %v", err)
+		if !admissionClosed(state) {
+			t.Error("recovery did not reach maintenance drain")
 		}
 		signals <- syscall.SIGINT
 		if code := <-result; code != 0 {
 			t.Errorf("shutdown during recovery: status=%d", code)
 		}
-		if _, err := os.Stat(marker); err != nil {
+		if !admissionClosed(state) {
 			t.Error("interrupted recovery cleared maintenance")
 		}
 		unlock, err := control.OperationLock()

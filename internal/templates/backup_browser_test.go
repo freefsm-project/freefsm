@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,15 +18,25 @@ import (
 	"github.com/freefsm-project/freefsm/internal/ent"
 )
 
+func TestRestoreReviewWarnsBeforeConfirmation(t *testing.T) {
+	page := renderComponent(t, BackupPage("Destination", "", "enabled"))
+	_, review, found := strings.Cut(page, `id="backup-review"`)
+	review, _, form := strings.Cut(review, `id="backup-restore"`)
+	if !found || !form || !strings.Contains(review, "All history after the backup will be lost") ||
+		!strings.Contains(review, "Email sent since the backup may be sent again") {
+		t.Fatal("restore review must warn about lost history and repeat email before confirmation")
+	}
+}
+
 // Complements the real-PostgreSQL handler test with browser transfer semantics,
 // production HTMX, and execution of the actual inline backup UI script.
 func TestBackupBrowserWorkflow(t *testing.T) {
 	if os.Getenv("BROWSER_TESTS") != "1" {
 		t.Skip("set BROWSER_TESTS=1 with Chromium and testdata/browser dependencies")
 	}
-	page := renderComponent(t, BackupPage("Destination", "", false))
-	settings := renderComponent(t, SettingsPage(SettingsPageData{Settings: &ent.CompanySettings{BusinessName: "Destination"}, EmailDisabled: true}))
-	mail := renderComponent(t, IntegrationSettingsPage("mail", authorization.IntegrationSettings{Revision: "mail-revision"}, true, true, false, false))
+	page := renderComponent(t, BackupPage("Destination", "", "enabled"))
+	settings := renderComponent(t, SettingsPage(SettingsPageData{Settings: &ent.CompanySettings{BusinessName: "Destination"}, EmailStatus: "disabled"}))
+	mail := renderComponent(t, IntegrationSettingsPage("mail", authorization.IntegrationSettings{Revision: "mail-revision"}, true, true, "enabled", false))
 	setup := renderComponent(t, SettingsPage(SettingsPageData{Settings: &ent.CompanySettings{}, IsSetup: true}))
 	var activityLoads atomic.Int64
 	activity := func() ActivityPageData {

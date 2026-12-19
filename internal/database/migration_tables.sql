@@ -87,7 +87,8 @@ WITH required(migration, tables) AS (VALUES
   ('122_lease_fact_corrections','lease_fact_corrections'),
   ('123_lease_billing_revisions','lease_billing_revisions'),
   ('124_lease_manual_adjustments','lease_manual_adjustments'),
-  ('126_list_state','list_states')
+  ('126_list_state','list_states'),
+  ('127_restore_email_policy','restore_email_policy restore_email_policy_import')
 )
 SELECT migration, table_name, name IS NOT NULL AS applied
 FROM required

@@ -12,6 +12,41 @@ import (
 	"github.com/freefsm-project/freefsm/internal/credentials"
 )
 
+// Admission verifies the installed generation even when no archive is staged.
+// Stream settings one at a time; early schemas may lack the SMTP column.
+func (m *Manager) verifyInstalledCredentials(ctx context.Context, forArchive bool) error {
+	c, err := m.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.Close(ctx)
+	// Legacy plaintext must remain recoverable by backup. Startup preflight
+	// and archive validation separately reject it for use or restore.
+	var hasColumn bool
+	if err := c.QueryRow(ctx, `SELECT EXISTS (SELECT FROM pg_attribute WHERE attrelid='public.company_settings'::regclass AND attname='smtp_password' AND NOT attisdropped)`).Scan(&hasColumn); err != nil || !hasColumn {
+		return err
+	}
+	rows, err := c.Query(ctx, `SELECT CASE WHEN NOT $1 OR octet_length(smtp_password) <= $2 THEN smtp_password END
+		FROM public.company_settings WHERE smtp_password LIKE 'aesgcm:%'`, forArchive, maxArchiveCredential)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var value *string
+		if err := rows.Scan(&value); err != nil {
+			return err
+		}
+		if value == nil {
+			return engineFailure(FailureProviderSize, "encrypted credential exceeds per-value archive limit")
+		}
+		if err := verifyProviderCredential(*value); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
 // Compare the live settings by primary key against the reviewed COPY stream.
 // Only one decrypted credential is verified at a time, even for a format-1
 // archive without a manifest inventory.

@@ -149,6 +149,7 @@ func TestShutdownProcessLogSinks(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			bootstrapRouteAdmission(t, control)
 			_, release, err := control.Enter(t.Context())
 			if err != nil {
 				t.Fatal(err)
@@ -180,8 +181,7 @@ func TestShutdownProcessLogSinks(t *testing.T) {
 			}
 			if tc.code == 0 {
 				awaitShutdownFixture(t, "startup recovery", func() bool {
-					_, err := os.Stat(filepath.Join(control.StateDir(), "maintenance"))
-					return err == nil
+					return admissionClosed(control.StateDir())
 				})
 			} else {
 				awaitShutdownFixture(t, "startup log write", func() bool { return logged("starting freefsm") })

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 	"testing/fstest"
@@ -21,7 +22,7 @@ import (
 )
 
 // This is a populated migration-runner fixture, not a released installation.
-func installMigrationSource(t *testing.T, db *pgx.Conn, before string) {
+func installMigrationSource(t *testing.T, db *pgx.Conn, before string, omit ...string) {
 	t.Helper()
 	source := fstest.MapFS{}
 	migrations := database.MigrationFS()
@@ -30,7 +31,7 @@ func installMigrationSource(t *testing.T, db *pgx.Conn, before string) {
 		t.Fatal(err)
 	}
 	for _, name := range names {
-		if name >= before {
+		if name >= before || slices.Contains(omit, name) {
 			continue
 		}
 		data, err := fs.ReadFile(migrations, name)
@@ -89,6 +90,92 @@ const migrationFacts = `SELECT jsonb_build_object(
 	'audit',(SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM authorization_audit a))::text`
 
 const migrationLedger = `SELECT jsonb_agg(to_jsonb(m) ORDER BY name)::text FROM schema_migrations m`
+
+func TestMigrationCLIFromRestoreAndListParents(t *testing.T) {
+	for _, parent := range []struct {
+		name, before string
+		omit         []string
+	}{
+		{"679411f", "128_", []string{"126_list_state.up.sql"}},
+		{"list", "126_online_execution_fence", nil},
+	} {
+		for _, mode := range []string{"explicit", "startup"} {
+			t.Run(parent.name+"/"+mode, func(t *testing.T) {
+				binary, env, db := installationFixture(t)
+				installMigrationSource(t, db, parent.before, parent.omit...)
+				if parent.name == "679411f" {
+					var args []string
+					if mode == "explicit" {
+						args = []string{"-migrate"}
+					}
+					for _, fault := range []string{"DROP DEFAULT", "SET DEFAULT true"} {
+						if _, err := db.Exec(t.Context(), `ALTER TABLE online_save_actions ALTER COLUMN execution_fenced `+fault); err != nil {
+							t.Fatal(err)
+						}
+						out, err := runInstallationCLI(binary, append(env, "FREEFSM_ADDR=invalid-address"), "", args...)
+						if err == nil || !bytes.Contains(out, []byte("online_save_actions.execution_fenced")) ||
+							migrationSnapshot(t, db, `SELECT (to_regclass('list_states') IS NULL)::text`) != "true" {
+							t.Fatalf("%s must stop before list replay: %v: %s", fault, err, out)
+						}
+					}
+					if _, err := db.Exec(t.Context(), `ALTER TABLE online_save_actions ALTER COLUMN execution_fenced SET DEFAULT false`); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if parent.name == "679411f" && mode == "explicit" {
+					if _, err := db.Exec(t.Context(), `ALTER TABLE online_save_actions RENAME execution_review TO retained_review`); err != nil {
+						t.Fatal(err)
+					}
+					out, err := runInstallationCLI(binary, env, "", "-migrate")
+					if err == nil || !bytes.Contains(out, []byte("online_save_actions.execution_review")) ||
+						migrationSnapshot(t, db, `SELECT (to_regclass('list_states') IS NULL)::text`) != "true" {
+						t.Fatalf("damaged policy schema must stop before list replay: %v: %s", err, out)
+					}
+					if _, err := db.Exec(t.Context(), `ALTER TABLE online_save_actions RENAME retained_review TO execution_review`); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for range 2 {
+					if mode == "startup" {
+						t.Run("serve", func(t *testing.T) { startInstallationHTTP(t, binary, env) })
+					} else if out, err := runInstallationCLI(binary, env, "", "-migrate"); err != nil {
+						t.Fatalf("upgrade: %v: %s", err, out)
+					}
+					if migrationSnapshot(t, db, `SELECT (count(*)=3 AND to_regclass('list_states') IS NOT NULL
+					AND (SELECT complete FROM restore_email_policy_import)
+					AND EXISTS(SELECT FROM restore_email_policy))::text FROM schema_migrations
+					WHERE name IN ('126_list_state','126_online_execution_fence','127_restore_email_policy')`) != "true" {
+						t.Fatal("incomplete upgrade or email policy import")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestWorkflowPreflightAfterRejectedMigration(t *testing.T) {
+	binary, env, db := installationFixture(t)
+	installMigrationSource(t, db, "044_")
+	state := t.TempDir()
+	env = append(env, "FREEFSM_STATE_DIR="+state, "FREEFSM_ADDR=invalid-address")
+	ledger := migrationSnapshot(t, db, migrationLedger)
+	for _, args := range [][]string{{"-migrate"}, nil} {
+		out, err := runInstallationCLI(binary, env, "", args...)
+		if err == nil || !bytes.Contains(out, []byte("workflow review required before migration 044")) || !admissionClosed(state) {
+			t.Fatalf("expected closed workflow cutover: %v: %s", err, out)
+		}
+		report := filepath.Join(t.TempDir(), "workflow.json")
+		if out, err := runInstallationCLI(binary, env, "", "-workflow-preflight", report); err != nil {
+			t.Fatalf("workflow review after denial: %v: %s", err, out)
+		}
+		data, err := os.ReadFile(report)
+		var inventory database.WorkflowPreflight
+		if err != nil || json.Unmarshal(data, &inventory) != nil || inventory.Snapshot == "" ||
+			!bytes.Contains(out, []byte(inventory.Snapshot)) || !admissionClosed(state) || migrationSnapshot(t, db, migrationLedger) != ledger {
+			t.Fatal("expected rejected snapshot without admission or migration")
+		}
+	}
+}
 
 func TestMigrationModesRejectAmbiguousLegacyMapping(t *testing.T) {
 	binary, env, db := installationFixture(t)
@@ -404,10 +491,22 @@ func TestMigrationPreflightAndPartialFailure(t *testing.T) {
 	if output, err := runInstallationCLI(binary, env, "", "-migrate"); err != nil {
 		t.Fatalf("verified schema still rejected: %v: %s", err, output)
 	}
+	execSQL(`ALTER TABLE online_save_actions DROP CONSTRAINT online_execution_fence_identity`)
+	reject("online_execution_fence_identity")
+	execSQL(`ALTER TABLE online_save_actions ADD CONSTRAINT online_execution_fence_identity
+		CHECK (NOT execution_fenced OR execution_token IS NOT NULL)`)
+	execSQL(`ALTER TABLE restore_email_policy RENAME revision TO retained_revision`)
+	reject("restore_email_policy.revision")
+	execSQL(`ALTER TABLE restore_email_policy RENAME retained_revision TO revision`)
+	execSQL(`ALTER TABLE restore_email_policy_import SET UNLOGGED`)
+	reject("requires durable table restore_email_policy_import")
+	execSQL(`ALTER TABLE restore_email_policy_import SET LOGGED`)
 	// RC1's complete physical schema with its last two ledger rows missing:
 	// 125 would replace a constraint and commit before 126 hit list_states.
 	execSQL(`INSERT INTO list_states(company_id,user_id,list_key,values_query) VALUES(10901,10906,'jobs','recorded');
-		DELETE FROM schema_migrations WHERE name IN ('125_service_entry_batch_receipts','126_list_state')`)
+		ALTER TABLE online_save_actions DROP COLUMN execution_review, DROP COLUMN execution_fenced, DROP COLUMN execution_token;
+		DROP TABLE restore_email_policy, restore_email_policy_import;
+		DELETE FROM schema_migrations WHERE name >= '125_'`)
 	const tailFacts = `SELECT jsonb_build_object(
 		'checkpoint125_constraint',(SELECT oid FROM pg_constraint WHERE conrelid='service_entry_operation_receipts'::regclass
 			AND conname='service_entry_operation_receipts_code_check'),

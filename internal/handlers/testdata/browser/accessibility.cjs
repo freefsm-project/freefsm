@@ -105,6 +105,7 @@ function recordContrast(result,label) {
   for(const violation of result.violations) report.violations.push({label,axe:violation.id,nodes:violation.nodes.map(n=>({target:n.target,summary:n.failureSummary}))});
 }
 function interactionTargets(route) {
+  if(route==='/schedule?tab=dispatch&period=day')return ['.dispatch-card'];
   const primary=route==='/tags'?'a[href="/tags/new"][role=button]':route==='/settings/custom-fields'?'a[href="/settings/custom-fields/new"][role=button]':/^\/jobs\/\d+$/.test(route)?'form[action$="/create-estimate"] button':/^\/estimates\/\d+$/.test(route)?'form[action$="/convert"] button':null;
   return primary ? [primary,'.page-body a[href]:not([role=button])','#sidebar nav a.active'] : [];
 }

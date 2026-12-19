@@ -15,12 +15,26 @@ import (
 )
 
 var (
-	ErrMaintenance   = errors.New("instance maintenance in progress; please try again later")
-	ErrEmailDisabled = errors.New("Outbound email is disabled. Contact an administrator to enable it.")
-	ErrOperationBusy = errors.New("another instance operation is in progress")
+	ErrMaintenance      = errors.New("instance maintenance in progress; please try again later")
+	ErrEmailDisabled    = errors.New("Outbound email is disabled. Contact an administrator to enable it.")
+	ErrEmailUnavailable = errors.New("Outbound email status is unavailable. Email is paused until its current policy can be confirmed.")
+	ErrOperationBusy    = errors.New("another instance operation is in progress")
 )
 
-type Control struct{ stateDir string }
+type Control struct {
+	stateDir    string
+	owner       ResolutionOwner
+	fault       func(string) error
+	emailPolicy func(context.Context) (bool, error)
+	// Package tests install barriers before starting concurrent work.
+	checkpoint func(string)
+}
+
+func (c *Control) check(point string) {
+	if c.checkpoint != nil {
+		c.checkpoint(point)
+	}
+}
 
 func New(stateDir string) (*Control, error) {
 	if stateDir == "" {
@@ -44,7 +58,7 @@ func New(stateDir string) (*Control, error) {
 		return nil, err
 	}
 	c := &Control{stateDir: dir}
-	for _, name := range []string{"admission.lock", "intent.lock", "operation.lock"} {
+	for _, name := range []string{"admission.lock", "intent.lock", "operation.lock", "email.lock"} {
 		f, err := c.openLock(name)
 		if err != nil {
 			return nil, err
@@ -98,6 +112,10 @@ func (a *admission) release() {
 
 // Enter rejects new work during maintenance. Nested calls carrying the returned
 // context retain the same admission, allowing already-admitted work to drain.
+// Fresh readers hold shared intent through their admission decision. That decision
+// linearizes before a subsequent maintainer acquires exclusive intent, even when
+// scheduling delays the reader's return. Never wait for intent while holding
+// admission: maintenance holds intent while draining admitted work.
 func (c *Control) Enter(ctx context.Context) (context.Context, func(), error) {
 	if err := ctx.Err(); err != nil {
 		return ctx, nil, err
@@ -106,8 +124,13 @@ func (c *Control) Enter(ctx context.Context) (context.Context, func(), error) {
 	if a, ok := ctx.Value(key).(*admission); ok && a.retain() {
 		return ctx, sync.OnceFunc(a.release), nil
 	}
-	if c.marker("maintenance") {
-		return ctx, nil, ErrMaintenance
+	intent, err := c.openLock("intent.lock")
+	if err != nil {
+		return ctx, nil, err
+	}
+	defer intent.Close()
+	if err := syscall.Flock(int(intent.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		return ctx, nil, fmt.Errorf("%w: %v", ErrMaintenance, err)
 	}
 	f, err := c.openLock("admission.lock")
 	if err != nil {
@@ -117,58 +140,60 @@ func (c *Control) Enter(ctx context.Context) (context.Context, func(), error) {
 		_ = f.Close()
 		return ctx, nil, fmt.Errorf("%w: %v", ErrMaintenance, err)
 	}
-	if c.marker("maintenance") {
+	c.check("reader-before-decision")
+	if err := c.verifyOpen(); err != nil {
 		_ = f.Close()
-		return ctx, nil, ErrMaintenance
+		return ctx, nil, err
 	}
 	a := &admission{refs: 1, file: f}
+	_ = intent.Close()
+	c.check("reader-admitted")
 	return context.WithValue(ctx, key, a), sync.OnceFunc(a.release), nil
 }
 
-// Maintenance persists intent before draining readers. Its release ONLY releases
-// locks: the marker remains closed until the engine explicitly calls
-// ClearMaintenance after verified success/rollback, while still holding these
-// locks and OperationLock. Acquisition works with a crash-left marker present.
-// Never call Maintenance from a context currently holding Enter admission.
+// Maintenance is a closure-only compatibility adapter. Production verification
+// uses BeginMaintenance's scoped lease. Releasing these locks never opens access.
 func (c *Control) Maintenance(ctx context.Context) (func(), error) {
-	intent, err := c.openLock("intent.lock")
+	l, err := c.BeginMaintenance(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if err := waitLock(ctx, intent, syscall.LOCK_EX); err != nil {
-		_ = intent.Close()
-		return nil, err
-	}
-	if err := c.writeMarker("maintenance"); err != nil {
-		_ = intent.Close()
-		return nil, err
-	}
-	f, err := c.openLock("admission.lock")
-	if err != nil {
-		_ = intent.Close()
-		return nil, err
-	}
-	if err := waitLock(ctx, f, syscall.LOCK_EX); err != nil {
-		_ = f.Close()
-		_ = intent.Close()
-		return nil, err
-	}
-	return sync.OnceFunc(func() { _ = f.Close(); _ = intent.Close() }), nil
+	return l.Close, nil
 }
 
-// KeepClosed is also useful if the engine encounters an error after clearing.
-func (c *Control) KeepClosed() error       { return c.writeMarker("maintenance") }
-func (c *Control) ClearMaintenance() error { return c.removeMarker("maintenance") }
+// KeepClosed only closes. It is not compensation for an unresolved release.
+func (c *Control) KeepClosed() error {
+	l, err := c.BeginMaintenance(context.Background())
+	if err != nil {
+		return err
+	}
+	l.Close()
+	return nil
+}
+
+// ClearMaintenance no longer grants authority. Legacy callers must use the
+// Manager's verified startup/recovery path; absence is never an open decision.
+func (c *Control) ClearMaintenance() error { return ErrMaintenance }
 
 func (c *Control) OperationLock() (func(), error) {
-	f, err := c.openLock("operation.lock")
+	return c.tryExclusive("operation.lock", ErrOperationBusy)
+}
+
+// ServiceLock reserves the service lifetime before startup can close admission.
+// Backup and recovery still take their own shorter operation leases.
+func (c *Control) ServiceLock() (func(), error) {
+	return c.tryExclusive("service.lock", errors.New("another service already owns this instance"))
+}
+
+func (c *Control) tryExclusive(name string, busy error) (func(), error) {
+	f, err := c.openLock(name)
 	if err != nil {
 		return nil, err
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, ErrOperationBusy
+			return nil, busy
 		}
 		return nil, err
 	}
@@ -188,46 +213,174 @@ func (c *Control) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-// EnterEmail holds admission while checking the persistent email gate. Callers
-// must release admission after the complete email lifecycle. A nil Control
-// preserves the ungated behavior of services constructed without instance control.
+type emailLeaseKey string
+
+// EnterEmailAfterRefresh establishes ordinary admission before refreshing a
+// worker's generation, and only then reads its email policy.
+func (c *Control) EnterEmailAfterRefresh(ctx context.Context, refresh func() error) (context.Context, func(), error) {
+	if c == nil {
+		return ctx, nil, ErrEmailUnavailable
+	}
+	ctx, leave, err := c.Enter(ctx)
+	if err != nil {
+		return ctx, nil, err
+	}
+	if refresh != nil {
+		if err = refresh(); err != nil {
+			leave()
+			return ctx, nil, err
+		}
+	}
+	ctx, release, err := c.EnterEmail(ctx)
+	if err != nil {
+		leave()
+		return ctx, nil, err
+	}
+	return ctx, sync.OnceFunc(func() { release(); leave() }), nil
+}
+
+type EmailStatus string
+
+const (
+	EmailEnabled     EmailStatus = "enabled"
+	EmailDisabled    EmailStatus = "disabled"
+	EmailUnavailable EmailStatus = "unavailable"
+)
+
+func (c *Control) EmailStatus(ctx context.Context) EmailStatus {
+	err := c.CheckEmail(ctx)
+	if err == nil {
+		return EmailEnabled
+	}
+	if errors.Is(err, ErrEmailDisabled) {
+		return EmailDisabled
+	}
+	return EmailUnavailable
+}
+
+// EnterEmail retains admission and one context-nested shared email lease through
+// handoff. Nested sends reuse the lease rather than waiting behind a transition.
 func (c *Control) EnterEmail(ctx context.Context) (context.Context, func(), error) {
 	if c == nil {
-		return ctx, func() {}, nil
+		return ctx, nil, ErrEmailUnavailable
 	}
 	ctx, release, err := c.Enter(ctx)
 	if err != nil {
 		return ctx, nil, err
 	}
-	if err := c.CheckEmail(ctx); err != nil {
+	key := emailLeaseKey(c.stateDir)
+	if a, ok := ctx.Value(key).(*admission); ok && a.retain() {
+		return ctx, sync.OnceFunc(func() { a.release(); release() }), nil
+	}
+	f, err := c.openLock("email.lock")
+	if err != nil {
 		release()
 		return ctx, nil, err
 	}
-	return ctx, release, nil
+	if err = waitLock(ctx, f, syscall.LOCK_SH); err != nil {
+		_ = f.Close()
+		release()
+		return ctx, nil, err
+	}
+	if err := c.readEmail(ctx); err != nil {
+		_ = f.Close()
+		release()
+		return ctx, nil, err
+	}
+	a := &admission{refs: 1, file: f}
+	return context.WithValue(ctx, key, a), sync.OnceFunc(func() { a.release(); release() }), nil
 }
 
-func (c *Control) EmailDisabled() bool { return c.marker("email-disabled") }
+// EnterEmailTransition must precede authority acquisition. It never upgrades an
+// ordinary mail lease or requests exclusive ordinary admission.
+func (c *Control) EnterEmailTransition(ctx context.Context) (context.Context, func(), error) {
+	if c == nil {
+		return ctx, nil, ErrEmailUnavailable
+	}
+	if ctx.Value(emailLeaseKey(c.stateDir)) != nil {
+		return ctx, nil, errors.New("cannot upgrade an email lease")
+	}
+	ctx, release, err := c.Enter(ctx)
+	if err != nil {
+		return ctx, nil, err
+	}
+	f, err := c.openLock("email.lock")
+	if err == nil {
+		err = waitLock(ctx, f, syscall.LOCK_EX)
+	}
+	if err != nil {
+		if f != nil {
+			_ = f.Close()
+		}
+		release()
+		return ctx, nil, err
+	}
+	return ctx, sync.OnceFunc(func() { _ = f.Close(); release() }), nil
+}
+
+// SetEmailPolicy installs the production reader before admission opens. The
+// reader refreshes connections before consulting the current database policy.
+func (c *Control) SetEmailPolicy(reader func(context.Context) (bool, error)) {
+	c.emailPolicy = reader
+}
+
+func (c *Control) EmailDisabled() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return c.CheckEmail(ctx) != nil
+}
+
+// LegacyEmailDisabled is an upgrade observation, never modern mail authority.
+// ReadDir distinguishes an absent marker from inaccessible directory contents.
+func (c *Control) LegacyEmailDisabled() (bool, error) {
+	entries, err := os.ReadDir(c.stateDir)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if entry.Name() != "email-disabled" {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return false, err
+		}
+		if !info.Mode().IsRegular() {
+			return false, errors.New("invalid legacy email marker")
+		}
+		if _, err := os.ReadFile(filepath.Join(c.stateDir, entry.Name())); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	return false, nil
+}
 func (c *Control) DisableEmail() error { return c.writeMarker("email-disabled") }
 func (c *Control) EnableEmail() error  { return c.removeMarker("email-disabled") }
 func (c *Control) CheckEmail(ctx context.Context) error {
-	if err := ctx.Err(); err != nil {
+	_, release, err := c.EnterEmail(ctx)
+	if err != nil {
 		return err
 	}
-	if c.EmailDisabled() {
-		return ErrEmailDisabled
-	}
+	defer release()
 	return nil
 }
 
-func (c *Control) marker(name string) bool {
-	// A missing/inaccessible state directory is not an enabled state.
-	f, err := os.Open(c.stateDir)
-	if err != nil {
-		return true
+func (c *Control) readEmail(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	_ = f.Close()
-	_, err = os.Lstat(filepath.Join(c.stateDir, name))
-	return !errors.Is(err, os.ErrNotExist)
+	if c.emailPolicy != nil {
+		enabled, err := c.emailPolicy(ctx)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrEmailUnavailable, err)
+		}
+		if !enabled {
+			return ErrEmailDisabled
+		}
+		return nil
+	}
+	return ErrEmailUnavailable
 }
 
 func (c *Control) openLock(name string) (*os.File, error) {
@@ -296,9 +449,18 @@ func (c *Control) writeMarker(name string) error {
 }
 
 func (c *Control) removeMarker(name string) error {
-	err := os.Remove(filepath.Join(c.stateDir, name))
+	// Acquire the directory needed for durable removal before changing the gate.
+	// Otherwise an open failure (for example write/search but no read permission)
+	// reports failure after removing protection, and repairing storage silently
+	// enables mail or ordinary admission without a successful explicit retry.
+	dir, err := os.Open(c.stateDir)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	err = os.Remove(filepath.Join(c.stateDir, name))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return c.syncDir()
+	return dir.Sync()
 }

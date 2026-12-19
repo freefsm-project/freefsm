@@ -3,6 +3,7 @@ package backup
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,56 @@ import (
 	"testing"
 	"time"
 )
+
+func TestShutdownWhileRestoreDrainsRetainsActivity(t *testing.T) {
+	m := storageManager(t)
+	defer m.Shutdown()
+	m.cfg.ResetConnections = func() {}
+	m.cfg.ActivitySink = func(context.Context, ActivityEvent) error {
+		t.Error("activity published before drain")
+		return nil
+	}
+	j, unlock, err := m.newJob(7, "upload")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.active, j.Phase = false, "ready"
+	unlock()
+	m.wg.Done()
+	// Model a previously admitted request holding the shared lock. No
+	// database or policy access is possible until this reader leaves.
+	reader, err := os.OpenFile(filepath.Join(m.cfg.StateDir, "admission.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if err := syscall.Flock(int(reader.Fd()), syscall.LOCK_SH); err != nil {
+		t.Fatal(err)
+	}
+	actor := ActivityActor{ID: 7, Name: "Administrator"}
+	if _, err := m.StartRestoreFor(t.Context(), actor, j.ID, "destination", "destination"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(m.cfg.StateDir, "maintenance")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("restore never reached admission drain")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	m.Shutdown()
+	var durable journal
+	data, err := os.ReadFile(m.journalPath())
+	if err != nil || json.Unmarshal(data, &durable) != nil || durable.Phase != "capturing" ||
+		durable.Start == nil || durable.Start.Action != "restore_started" || durable.Start.Actor.ID != actor.ID ||
+		durable.Outcome == nil || durable.Outcome.Action != "restore_failed" ||
+		durable.Outcome.FailureCategory != string(FailureRecoveryRequired) || durable.Start.Key == durable.Outcome.Key {
+		t.Fatalf("lost interrupted restore evidence: %+v, %v", durable, err)
+	}
+}
 
 func TestShutdownReleasesBlockedUpload(t *testing.T) {
 	m := storageManager(t)
@@ -177,15 +228,27 @@ func TestForcedServiceExitStopsPostgresTool(t *testing.T) {
 	if n, err := fmt.Sscan(line, &wrapper, &descendant); err != nil || n != 2 || wrapper <= 1 || descendant <= 1 || wrapper == descendant {
 		t.Fatalf("invalid wrapper and descendant: %q %v", line, err)
 	}
+	// A capture can leave a guardian but no journal. Restart still has to
+	// wait for the tool before handing the caller migration ownership.
+	wait, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if startup, err := m.BeginStartup(wait); !errors.Is(err, context.DeadlineExceeded) {
+		if startup != nil {
+			startup.Close()
+		}
+		t.Fatalf("startup with live tool: %v", err)
+	}
 	if err := cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	if err := cmd.Wait(); err == nil {
 		t.Fatal("expected forced parent termination")
 	}
-	if err := m.waitForToolRelease(t.Context()); err != nil {
+	startup, err := m.BeginStartup(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer startup.Close()
 	for _, pid := range []int{wrapper, descendant} {
 		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 			t.Fatalf("tool PID %d still exists after release: %v", pid, err)

@@ -223,11 +223,27 @@ func (db *DB) CheckMigrationSource(ctx context.Context) error {
 }
 
 // These distinguish physical source shapes even when the migration did not
-// introduce a table. Check an omitted marker only for a gap that would
-// otherwise look like a supported historical branch.
+// introduce a table. Restore markers must also be absent on the list parent:
+// replaying ALTER TABLE against unrecorded columns would fail after cutover.
 func checkMigrationMarkers(ctx context.Context, tx pgx.Tx, gaps []string) error {
 	var migration, marker string
-	err := tx.QueryRow(ctx, `WITH markers(migration,marker,present) AS (
+	err := tx.QueryRow(ctx, `WITH typed_columns(m,relation,col,typ,required) AS (VALUES
+			('126_list_state','list_states','company_id','bigint',true),
+			('126_list_state','list_states','user_id','bigint',true),
+			('126_list_state','list_states','list_key','text',true),
+			('126_list_state','list_states','values_query','text',true),
+			('126_list_state','list_states','revision','bigint',true),
+			('126_online_execution_fence','online_save_actions','execution_token','uuid',false),
+			('126_online_execution_fence','online_save_actions','execution_fenced','boolean',true),
+			('127_restore_email_policy','online_save_actions','execution_review','text',false),
+			('127_restore_email_policy','restore_email_policy_import','singleton','boolean',true),
+			('127_restore_email_policy','restore_email_policy_import','complete','boolean',true),
+			('127_restore_email_policy','restore_email_policy','singleton','boolean',true),
+			('127_restore_email_policy','restore_email_policy','epoch','uuid',true),
+			('127_restore_email_policy','restore_email_policy','enabled','boolean',true),
+			('127_restore_email_policy','restore_email_policy','revision','bigint',true),
+			('127_restore_email_policy','restore_email_policy','last_enable_operation','uuid',false)
+	), markers(migration,marker,present) AS (
 		VALUES
 			('074_operational_activity','operational_field_activity()',to_regprocedure(format('%I.operational_field_activity()',current_schema())) IS NOT NULL),
 			('075_job_title_whitespace','job_title_nonblank_guard()',to_regprocedure(format('%I.job_title_nonblank_guard()',current_schema())) IS NOT NULL)
@@ -235,13 +251,44 @@ func checkMigrationMarkers(ctx context.Context, tx pgx.Tx, gaps []string) error 
 		SELECT m,relation||'.'||col,EXISTS(SELECT FROM pg_attribute
 			WHERE attrelid=to_regclass(format('%I.%I',current_schema(),relation)) AND attname=col AND NOT attisdropped)
 		FROM (VALUES ('075_file_transfer_scope','file_transfer_chunks','user_id'),
-			('075_file_transfer_scope','file_transfer_chunks','session_hash'),
-			('126_list_state','list_states','company_id'),('126_list_state','list_states','user_id'),
-			('126_list_state','list_states','list_key'),('126_list_state','list_states','values_query'),
-			('126_list_state','list_states','revision')) AS columns(m,relation,col)
+			('075_file_transfer_scope','file_transfer_chunks','session_hash')) AS columns(m,relation,col)
+		UNION ALL
+		SELECT m,relation||'.'||col,CASE WHEN attnum IS NULL THEN false
+			WHEN atttypid=typ::regtype AND attnotnull=required
+			-- First list saves omit revision and return its initial value.
+			AND (relation <> 'list_states' OR col <> 'revision' OR EXISTS (
+				SELECT FROM pg_attrdef WHERE adrelid=attrelid AND adnum=attnum
+					AND pg_get_expr(adbin,adrelid) IN ('1','1::bigint','''1''::bigint')
+			))
+			-- Both save-action admission paths omit this NOT NULL flag.
+			AND (col <> 'execution_fenced' OR EXISTS (
+				SELECT FROM pg_attrdef WHERE adrelid=attrelid AND adnum=attnum
+					AND pg_get_expr(adbin,adrelid)='false'
+			)) THEN true END
+		FROM typed_columns LEFT JOIN pg_attribute
+			ON attrelid=to_regclass(format('%I.%I',current_schema(),relation)) AND attname=col AND NOT attisdropped
+		UNION ALL
+		-- ON CONFLICT DO NOTHING needs immediate uniqueness across all rows.
+		-- Key order and INCLUDE columns do not change the list identity.
+		SELECT '126_list_state','list_states uniqueness',EXISTS (
+			SELECT FROM pg_index i
+			JOIN pg_attribute a ON a.attrelid=i.indrelid
+				AND a.attnum IN (i.indkey[0],i.indkey[1],i.indkey[2])
+			WHERE i.indrelid=to_regclass(format('%I.list_states',current_schema()))
+				AND i.indisunique AND i.indisvalid AND i.indimmediate AND i.indpred IS NULL
+				AND i.indnkeyatts=3 AND a.attname IN ('company_id','user_id','list_key')
+			GROUP BY i.indexrelid HAVING count(*)=3
+		)
+		UNION ALL
+		SELECT '126_online_execution_fence','online_execution_fence_identity',
+			CASE WHEN count(*)=0 THEN false WHEN bool_and(contype='c' AND convalidated
+				AND pg_get_expr(conbin,conrelid,true)='NOT execution_fenced OR execution_token IS NOT NULL') THEN true END
+		FROM pg_constraint WHERE conrelid=to_regclass(format('%I.online_save_actions',current_schema()))
+			AND conname='online_execution_fence_identity'
 	)
 	SELECT migration,marker FROM markers LEFT JOIN schema_migrations ON name=migration
-	WHERE (name IS NOT NULL AND NOT present) OR (migration=ANY($1::text[]) AND present)
+	WHERE present IS NULL OR (name IS NOT NULL AND NOT present) OR (migration=ANY($1::text[]) AND present)
+		OR (name IS NULL AND migration IN ('126_online_execution_fence','127_restore_email_policy') AND present)
 	ORDER BY migration,marker LIMIT 1`, gaps).Scan(&migration, &marker)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil

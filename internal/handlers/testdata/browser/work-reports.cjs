@@ -45,17 +45,23 @@ const path = require('node:path');
     for (const [accepted, fact, route, sourceID] of artifacts) {
       await page.goto(base + '/exports');
       await page.locator(`a[href="${new URL(accepted).pathname}"]`).click();
+      await page.waitForURL(accepted);
+      let ready = false;
       for (let attempt = 0; attempt < 100; attempt++) {
         const result = await context.request.get(accepted, {headers: {Accept: 'application/json'}});
+        assert.equal(result.status(), 200);
         const status = await result.json();
         assert.notEqual(status.state, 'Failed');
-        if (status.state === 'Ready') break;
+        if (status.state === 'Ready') { ready = true; break; }
         await new Promise(resolve => setTimeout(resolve, 200));
       }
+      assert.ok(ready, `${route} worker did not reach Ready`);
       await page.reload();
-      const downloading = page.waitForEvent('download');
-      await page.getByRole('link', {name: /Download CSV/}).click();
-      const bytes = fs.readFileSync(await (await downloading).path(), 'utf8');
+      const [download] = await Promise.all([
+        page.waitForEvent('download'),
+        page.getByRole('link', {name: /Download CSV/}).click(),
+      ]);
+      const bytes = fs.readFileSync(await download.path(), 'utf8');
       if (route === 'workload') assert.match(bytes, new RegExp(fact));
       else {
         const lines = bytes.trim().split('\n').map(line => line.trim().split(','));

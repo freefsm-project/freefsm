@@ -22,9 +22,11 @@ import (
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
 	"github.com/freefsm-project/freefsm/internal/backup"
+	"github.com/freefsm-project/freefsm/internal/config"
 	"github.com/freefsm-project/freefsm/internal/conversion"
 	"github.com/freefsm-project/freefsm/internal/database"
 	"github.com/freefsm-project/freefsm/internal/delivery"
+	"github.com/freefsm-project/freefsm/internal/emailpolicy"
 	"github.com/freefsm-project/freefsm/internal/ent"
 	"github.com/freefsm-project/freefsm/internal/instancecontrol"
 	"github.com/freefsm-project/freefsm/internal/objectref"
@@ -165,6 +167,8 @@ func TestBackupHistoricalDomainRoundTrip(t *testing.T) {
 	_, err = src.pool.Exec(ctx, `UPDATE company_settings SET smtp_host='localhost',smtp_from='history@example.test' WHERE company_id=$1`, src.company)
 	historyCheck(t, err)
 	outbox := delivery.New(src.pool, "https://history.example.test")
+	outbox.SetInstanceControl(src.control)
+	outbox.SetBeforeWork(src.manager.RefreshConnections)
 	deliveryActor := delivery.Actor{ID: src.actor, CompanyID: src.company, Role: "admin"}
 	queue := func(invoiceID int64, title string) delivery.Delivery {
 		t.Helper()
@@ -287,9 +291,10 @@ func TestBackupHistoricalDomainRoundTrip(t *testing.T) {
 	if !reopened.EmailDisabled() {
 		t.Fatal("restore did not durably pause outbound delivery")
 	}
+	restarted := dst.recoverControl(t, reopened)
 	outbox = delivery.New(dst.pool, "https://destination.example.test")
 	outbox.SetInstanceControl(reopened)
-	outbox.SetBeforeWork(dst.manager.RefreshConnections)
+	outbox.SetBeforeWork(restarted.RefreshConnections)
 	afterDelivered, err := outbox.History(ctx, src.company, delivery.DocumentRef{Type: "invoice", ID: paid.ID})
 	historyCheck(t, err)
 	historyEqual(t, "delivery history and evidence state", afterDelivered, beforeDelivered)
@@ -302,7 +307,14 @@ func TestBackupHistoricalDomainRoundTrip(t *testing.T) {
 		}
 	}
 	historyEqual(t, "paused work and replay leave history untouched", historyDurableRows(t, dst.pool, tables), before)
-	historyCheck(t, reopened.EnableEmail())
+	policy, err := emailpolicy.Read(ctx, dst.pool, false)
+	historyCheck(t, err)
+	web := reopened.Middleware(New(dst.pool, dst.client, dst.sessions, &config.Config{UploadDir: dst.uploadDir}, reopened))
+	cookie := sessionCookie(t, ctx, dst.sessions, src.actor)
+	w := credentialPost(web, "/settings/enable-email", url.Values{"save_action_id": {newOperationKey()}, "save_revision": {policy.Review()}}, cookie)
+	if w.Code != http.StatusSeeOther || reopened.EmailDisabled() {
+		t.Fatalf("reviewed history email enable: %d", w.Code)
+	}
 	processed, err = outbox.ProcessOne(ctx, restoredSender, delivery.NopAcceptanceHook{})
 	historyCheck(t, err)
 	if !processed || len(restoredSender.sent) != 1 {
@@ -341,6 +353,7 @@ type historyBackupInstance struct {
 	pool                          *pgxpool.Pool
 	client                        *ent.Client
 	manager                       *backup.Manager
+	managerConfig                 backup.Config
 	control                       *instancecontrol.Control
 	sessions                      *services.SessionService
 	router                        http.Handler
@@ -376,11 +389,16 @@ func newHistoryBackupInstance(t *testing.T, admin *pgx.Conn, dsn, name string) *
 	uploads := filepath.Join(root, "uploads")
 	f.uploadDir = uploads
 	historyCheck(t, os.MkdirAll(uploads, 0700))
-	f.manager, err = backup.New(backup.Config{DSN: u.String(), UploadDir: uploads, StateDir: f.control.StateDir(), Version: "v1.2.3", Commit: "abcdef1234567", Control: f.control, ResetConnections: db.Pool.Reset})
+	f.managerConfig = backup.Config{DSN: u.String(), UploadDir: uploads, StateDir: f.control.StateDir(), Version: "v1.2.3", Commit: "abcdef1234567", Control: f.control, ResetConnections: db.Pool.Reset}
+	f.manager, err = backup.New(f.managerConfig)
 	historyCheck(t, err)
 	t.Cleanup(f.manager.Shutdown)
-	historyCheck(t, f.manager.Recover(ctx))
+	startup, err := f.manager.BeginStartup(ctx)
+	historyCheck(t, err)
+	defer startup.Close()
 	historyCheck(t, db.Migrate(ctx, database.MigrationFS()))
+	importFixtureEmailPolicy(t, f.pool, f.control, f.manager)
+	historyCheck(t, startup.Finish(ctx))
 	pgcfg, err := pgx.ParseConfig(u.String())
 	historyCheck(t, err)
 	pgcfg.DefaultQueryExecMode = pgx.QueryExecModeExec
@@ -423,6 +441,18 @@ func newHistoryBackupInstance(t *testing.T, admin *pgx.Conn, dsn, name string) *
 	return f
 }
 
+func (f *historyBackupInstance) recoverControl(t *testing.T, control *instancecontrol.Control) *backup.Manager {
+	t.Helper()
+	cfg := f.managerConfig
+	cfg.Control = control
+	m, err := backup.New(cfg)
+	historyCheck(t, err)
+	t.Cleanup(m.Shutdown)
+	recoverAdmission(t, m)
+	bindFixtureEmailPolicy(f.pool, control, m)
+	return m
+}
+
 func (f *historyBackupInstance) request(action string, body io.Reader, raw bool, capability string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(http.MethodPost, "/settings/backup/"+action, body)
 	r.Header.Set("Sec-Fetch-Site", "same-origin")
@@ -430,7 +460,8 @@ func (f *historyBackupInstance) request(action string, body io.Reader, raw bool,
 	r.AddCookie(f.cookie)
 	if capability != "" {
 		r.Header.Set("X-Backup-Operation", capability)
-	} else {
+	}
+	if capability == "" || action == "review" {
 		r.AddCookie(&http.Cookie{Name: "session", Value: f.web})
 	}
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -454,6 +485,10 @@ func (f *historyBackupInstance) operation(t *testing.T, w *httptest.ResponseReco
 		historyCheck(t, json.Unmarshal(w.Body.Bytes(), &op))
 		switch op.Phase {
 		case "ready", "complete":
+			if op.Kind == "upload" && op.Phase == "ready" && op.ArchiveDigest == "" {
+				w = f.request("review", nil, false, op.ID)
+				continue
+			}
 			return op
 		case "failed":
 			t.Fatalf("backup operation failed: %+v", op)

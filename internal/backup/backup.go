@@ -49,6 +49,10 @@ type Config struct {
 	ActivitySink func(context.Context, ActivityEvent) error
 }
 type Operation struct {
+	Reconstructed                                                      bool
+	ActivityPending                                                    bool
+	Outcome, Release                                                   string
+	Diagnostics                                                        []Failure
 	ID, Kind, Phase, Error, SourceName, Version, Commit, ArchiveDigest string
 	BuildKind                                                          BuildKind
 	CapturedAt, ExpiresAt                                              time.Time
@@ -56,34 +60,36 @@ type Operation struct {
 }
 type job struct {
 	Operation
-	actor         int64
-	activityActor ActivityActor
-	committed     bool
-	outcome       ActivityEvent
-	dir           string
-	manifest      manifest
-	dataDigest    string
-	readers       int
-	active        bool
-	lease         *os.File
-	initiation    bool
+	actor      int64
+	committed  bool
+	outcome    ActivityEvent
+	dir        string
+	manifest   manifest
+	dataDigest string
+	readers    int
+	active     bool
+	lease      *os.File
+	initiation bool
 }
 type Manager struct {
-	cfg        Config
-	lifetime   context.Context
-	cancel     context.CancelFunc
-	root       string
-	mu         sync.Mutex
-	jobs       map[string]*job
-	wg         sync.WaitGroup
-	closed     bool
-	poolMu     sync.Mutex
-	generation string
+	cfg            Config
+	lifetime       context.Context
+	cancel         context.CancelFunc
+	root           string
+	mu             sync.Mutex
+	jobs           map[string]*job
+	wg             sync.WaitGroup
+	closed         bool
+	poolMu         sync.Mutex
+	generation     string
+	maintenance    *instancecontrol.MaintenanceLease
+	releaseBinding *resolutionBinding
 	// Set only by package tests, before jobs start. No environment/config bypass.
 	checkpoint func(string) error
 }
 type journal struct {
 	Phase, Recovery        string
+	EmailPolicyVersion     int
 	EmailDisabled          bool
 	UploadDir, Destination string
 	Start, Outcome         *ActivityEvent `json:",omitempty"`
@@ -131,7 +137,12 @@ func New(cfg Config) (*Manager, error) {
 		return nil, e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Manager{cfg: cfg, root: root, jobs: map[string]*job{}, lifetime: ctx, cancel: cancel}, nil
+	m := &Manager{cfg: cfg, root: root, jobs: map[string]*job{}, lifetime: ctx, cancel: cancel}
+	if e = cfg.Control.BindResolutionOwner(m); e != nil {
+		cancel()
+		return nil, e
+	}
+	return m, nil
 }
 
 // Missing kinds are legacy release identities, never inferred development.
@@ -164,8 +175,12 @@ func (m *Manager) writeJournal(j journal) error {
 
 // Caller must hold OperationLock. Lstat also rejects dangling journal symlinks.
 func (m *Manager) requireNoJournal() error {
-	if _, err := os.Lstat(m.pendingPath()); !errors.Is(err, os.ErrNotExist) {
-		return ErrRecoveryRequired
+	return m.requireNoJournalExceptOwner(nil)
+}
+
+func (m *Manager) requireNoJournalExceptOwner(active *job) error {
+	if err := m.requireNoPendingExceptOwner(active); err != nil {
+		return err
 	}
 	if _, err := os.Lstat(m.journalPath()); !errors.Is(err, os.ErrNotExist) {
 		return ErrRecoveryRequired
@@ -178,68 +193,27 @@ func (m *Manager) check(point string) error {
 	}
 	return nil
 }
-func (m *Manager) clear() error {
-	if e := m.cfg.Control.ClearMaintenance(); e != nil {
-		_ = m.cfg.Control.KeepClosed()
-		return e
+func (m *Manager) clear(ctx context.Context) error {
+	if m.maintenance == nil {
+		return ErrRecoveryRequired
 	}
-	return nil
+	return m.maintenance.Open(ctx)
 }
 
 // Recover MUST run before migrations, admissions and workers. It also discards
 // interrupted predestructive transfers. Never call while this manager has jobs.
-func (m *Manager) Recover(ctx context.Context) (retErr error) {
-	unlock, e := m.cfg.Control.OperationLock()
+func (m *Manager) Recover(ctx context.Context) error {
+	startup, e := m.BeginStartup(ctx)
 	if e != nil {
 		return e
 	}
-	defer unlock()
-	defer func() {
-		if retErr != nil {
-			retErr = classified(FailureRecoveryRequired, retErr)
-			m.reportFailure(retErr, "recovering")
-		}
-	}()
-	release, e := m.cfg.Control.Maintenance(ctx)
-	if e != nil {
-		return e
-	}
-	defer release()
-	if err := m.waitForToolRelease(ctx); err != nil {
-		return err
-	}
-	b, e := os.ReadFile(m.journalPath())
-	if e == nil {
-		var j journal
-		if e = json.Unmarshal(b, &j); e != nil {
-			return e
-		}
-		if e = m.resolve(ctx, j); e != nil {
-			return e
-		}
-	} else if !errors.Is(e, os.ErrNotExist) {
-		return e
-	}
-	if e = m.replayPending(ctx); e != nil {
-		return e
-	}
-	entries, e := os.ReadDir(m.root)
-	if e != nil {
-		return e
-	}
-	for _, v := range entries {
-		if v.IsDir() {
-			if e = cleanupAbandoned(filepath.Join(m.root, v.Name())); e != nil {
-				return e
-			}
-		}
-	}
-	if e = syncDir(m.root); e != nil {
-		return e
-	}
-	return m.clear()
+	defer startup.Close()
+	return startup.Finish(ctx)
 }
 func (m *Manager) resolve(ctx context.Context, j journal) error {
+	if j.EmailPolicyVersion != 0 && j.EmailPolicyVersion != 1 {
+		return engineFailure(FailureRecoveryRequired, "unknown email policy journal version")
+	}
 	if j.UploadDir != m.cfg.UploadDir || j.Destination != m.destinationIdentity() {
 		return engineFailure(FailureRecoveryRequired, "recovery destination configuration changed")
 	}
@@ -267,7 +241,11 @@ func (m *Manager) resolve(ctx context.Context, j journal) error {
 		if e := m.replaceFiles(ctx, filepath.Join(dir, "uploads")); e != nil {
 			return e
 		}
-		if j.EmailDisabled {
+		if j.EmailPolicyVersion == 1 {
+			if _, e := m.currentEmailPolicy(ctx); e != nil {
+				return e
+			}
+		} else if j.EmailDisabled {
 			if e := m.cfg.Control.DisableEmail(); e != nil {
 				return e
 			}
@@ -287,6 +265,20 @@ func (m *Manager) resolve(ctx context.Context, j journal) error {
 	default:
 		return engineFailure(FailureRecoveryRequired, "unknown recovery phase")
 	}
+	if j.EmailPolicyVersion == 1 {
+		if _, e := m.currentEmailPolicy(ctx); e != nil {
+			return e
+		}
+	}
+	if e := m.selectedResolution(j); e != nil {
+		return e
+	}
+	if e := m.check("resolution-selected"); e != nil {
+		return e
+	}
+	if e := m.verifyInstalled(ctx); e != nil {
+		return e
+	}
 	if j.Start != nil {
 		if e := m.publish(ctx, *j.Start); e != nil {
 			return e
@@ -301,10 +293,23 @@ func (m *Manager) resolve(ctx context.Context, j journal) error {
 			return e
 		}
 	}
+	binding, e := m.retainedBinding()
+	if e != nil {
+		return e
+	}
+	if e = m.advanceResolution(binding, resolutionResolved); e != nil {
+		return e
+	}
+	if e = m.check("resolution-resolved"); e != nil {
+		return e
+	}
 	if e := m.cleanupRecovery(dir); e != nil {
 		return e
 	}
 	if e := os.Remove(m.journalPath()); e != nil {
+		return e
+	}
+	if e := m.check("journal-removed"); e != nil {
 		return e
 	}
 	return syncDir(m.root)
@@ -343,6 +348,9 @@ func (m *Manager) cleanupRecovery(dir string) error {
 		}
 	}
 	if err = os.Remove(dir); err != nil {
+		return err
+	}
+	if err = m.check("recovery-directory-sync"); err != nil {
 		return err
 	}
 	return syncDir(m.root)
@@ -464,6 +472,12 @@ func (m *Manager) newJob(actor int64, kind string, action ...string) (*job, func
 	}
 	j := &job{Operation: Operation{ID: id, Kind: kind, Phase: "queued", ExpiresAt: time.Now().Add(7 * time.Hour)}, actor: actor, dir: dir, active: true, lease: lease}
 	j.initiation = len(action) > 0 && action[0] != ""
+	if e = m.startStatus(j); e != nil {
+		_ = lease.Close()
+		unlock()
+		_ = os.RemoveAll(dir)
+		return nil, nil, e
+	}
 	m.jobs[id] = j
 	m.wg.Add(1)
 	return j, unlock, nil
@@ -495,8 +509,15 @@ func (m *Manager) run(j *job, unlock func(), fn func(context.Context) error) {
 		if e != nil {
 			failure = m.reportFailure(e, phase)
 		}
+		originalFailure := failure
+		activityPending := false
+		// An unresolved generation/release must not look terminal. Ordinary
+		// outcome publication can also require startup replay, but does not
+		// turn a preflight rejection into an unresolved generation decision.
+		recoveryUnresolved := failure.Category == FailureRecoveryRequired
 		if j.Kind != "restore" {
 			if auditErr := m.finishActivity(j, failure); auditErr != nil {
+				activityPending = true
 				e = classified(FailureRecoveryRequired, errors.Join(auditErr, e))
 				failure = m.reportFailure(e, phase)
 			}
@@ -510,10 +531,17 @@ func (m *Manager) run(j *job, unlock func(), fn func(context.Context) error) {
 			}
 		}()
 		j.active = false
+		j.ActivityPending = activityPending
+		if originalFailure.DiagnosticID != "" {
+			j.Diagnostics = append(j.Diagnostics, originalFailure)
+		}
 		if e != nil {
 			j.Phase = "failed"
-			if j.committed {
-				j.Phase = "complete"
+			if j.committed || recoveryUnresolved {
+				// The journal selects the restored generation; it does not prove
+				// cleanup or admission release succeeded. Keep this operation
+				// unresolved until recovery verifies its release disposition.
+				j.Phase = "recovery-required"
 			}
 			j.Failure = failure
 			j.Error = failure.Message
@@ -523,6 +551,9 @@ func (m *Manager) run(j *job, unlock func(), fn func(context.Context) error) {
 			j.Phase = "complete"
 		}
 		j.ExpiresAt = time.Now().Add(time.Hour)
+		if statusErr := m.finishStatus(j); statusErr != nil {
+			j.Phase = "recovery-required"
+		}
 		initiationErr = m.finishInitiation(j)
 		time.AfterFunc(time.Hour, func() { m.mu.Lock(); defer m.mu.Unlock(); m.expireLocked() })
 		if j.Phase == "failed" || j.Kind == "restore" {
@@ -539,10 +570,25 @@ func (m *Manager) Status(actor int64, id string) (Operation, error) {
 	defer m.mu.Unlock()
 	m.expireLocked()
 	j := m.jobs[id]
-	if j == nil || j.actor != actor {
+	if j == nil {
+		return m.reconstructedStatus(actor, id, false)
+	}
+	if j.actor != actor {
 		return Operation{}, ErrNotFound
 	}
-	return j.Operation, nil
+	if !j.active && j.Kind == "restore" {
+		op, err := m.reconstructedStatus(actor, id, false)
+		op.Reconstructed = false
+		return op, err
+	}
+	op := j.Operation
+	op.Diagnostics = append([]Failure(nil), j.Diagnostics...)
+	if !j.active && j.ActivityPending {
+		if s, err := m.loadStatus(id); err == nil {
+			op.ActivityPending = s.ActivityPending
+		}
+	}
+	return op, nil
 }
 
 // StatusCapability accepts the 256-bit operation ID as a bearer status-only
@@ -553,9 +599,21 @@ func (m *Manager) StatusCapability(id string) (Operation, error) {
 	m.expireLocked()
 	j := m.jobs[id]
 	if j == nil {
-		return Operation{}, ErrNotFound
+		return m.reconstructedStatus(0, id, true)
 	}
-	return j.Operation, nil
+	if !j.active && j.Kind == "restore" {
+		op, err := m.reconstructedStatus(0, id, true)
+		op.Reconstructed = false
+		return op, err
+	}
+	op := j.Operation
+	op.Diagnostics = append([]Failure(nil), j.Diagnostics...)
+	if !j.active && j.ActivityPending {
+		if s, err := m.loadStatus(id); err == nil {
+			op.ActivityPending = s.ActivityPending
+		}
+	}
+	return op, nil
 }
 func (m *Manager) StartBackup(actor int64, source, password string) (Operation, error) {
 	return m.StartBackupFor(ActivityActor{ID: actor}, source, password)
@@ -583,14 +641,19 @@ func (m *Manager) startBackupFor(actor ActivityActor, source, password, action s
 		if e := m.preflight(ctx); e != nil {
 			return e
 		}
+		// Reject an unusable source before closing admission. Capture still
+		// validates the exact dump, and release verifies the live generation.
+		if e := m.verifyInstalledCredentials(ctx, true); e != nil {
+			return e
+		}
 		m.phase(j, "capturing")
-		release, e := m.cfg.Control.Maintenance(ctx)
+		release, e := m.beginMaintenance(ctx)
 		if e != nil {
 			return e
 		}
 		defer release()
 		man, e := m.capture(ctx, j.dir, source)
-		clearErr := m.clear()
+		clearErr := m.finishAdmission(ctx, j)
 		if clearErr != nil {
 			return classified(FailureRecoveryRequired, errors.Join(e, clearErr))
 		}
@@ -707,10 +770,20 @@ func (m *Manager) stageUploadFor(ctx context.Context, actor ActivityActor, r io.
 	}
 	if e != nil {
 		failure := m.reportFailure(e, "uploading")
+		diagnostics := []Failure{failure}
+		pending := false
 		if auditErr := m.finishActivity(j, failure); auditErr != nil {
+			pending = true
 			e = classified(FailureRecoveryRequired, errors.Join(auditErr, e))
-			m.reportFailure(e, "uploading")
+			diagnostics = append(diagnostics, m.reportFailure(e, "uploading"))
 		}
+		m.mu.Lock()
+		j.Phase, j.Failure, j.Error = "failed", failure, failure.Message
+		j.Diagnostics, j.ActivityPending = diagnostics, pending
+		if statusErr := m.finishStatus(j); statusErr != nil {
+			e = errors.Join(e, statusErr)
+		}
+		m.mu.Unlock()
 		m.cancelJob(j, unlock)
 		return Operation{}, e
 	}
@@ -837,42 +910,93 @@ func (m *Manager) StartRestoreFor(ctx context.Context, actor ActivityActor, id, 
 		m.mu.Unlock()
 		return Operation{}, e
 	}
+	state, e := m.admitRestore(ctx, actor, id)
+	if e != nil {
+		unlock()
+		m.mu.Unlock()
+		return Operation{}, e
+	}
 	j.active = true
-	j.activityActor = actor
 	j.Kind = "restore"
 	j.initiation = false // initial upload receipt remains an immutable completed validation fact
 	j.Phase = "queued"
 	m.wg.Add(1)
 	m.mu.Unlock()
-	m.run(j, unlock, func(ctx context.Context) error { return m.restore(ctx, j) })
+	m.run(j, unlock, func(ctx context.Context) error { return m.restore(ctx, j, state) })
 	return m.Status(actor.ID, id)
 }
-func (m *Manager) restore(ctx context.Context, j *job) error {
-	recovery := j.ID + "-recovery"
-	dir := filepath.Join(m.root, recovery)
-	state := journal{Phase: "capturing", Recovery: recovery, EmailDisabled: m.cfg.Control.EmailDisabled()}
+
+// The capturing journal commits acceptance under OperationLock. Until then
+// the status is only a prepared upload; startup binds it to the journal's
+// decision even if the worker never gets scheduled.
+func (m *Manager) admitRestore(ctx context.Context, actor ActivityActor, id string) (journal, error) {
+	status, err := m.loadStatus(id)
+	if err != nil {
+		return journal{}, err
+	}
+	if status.Actor != actor.ID || status.Kind != "upload" || status.Binding != nil {
+		return journal{}, ErrInvalid
+	}
+	state := journal{Phase: "capturing", Recovery: id + "-recovery"}
 	if m.cfg.ActivitySink != nil {
-		start, err := m.activity(j.activityActor, "restore_started")
+		start, err := m.activity(actor, "restore_started")
 		if err != nil {
-			return err
+			return journal{}, err
 		}
-		outcome, err := m.activity(j.activityActor, "restore_failed")
+		outcome, err := m.activity(actor, "restore_failed")
 		if err != nil {
-			return err
+			return journal{}, err
 		}
 		setActivityFailure(&outcome, interruptedActivityFailure("recovering"))
 		state.Start, state.Outcome = &start, &outcome
 	}
-	if e := m.writeJournal(state); e != nil {
-		return e
+	status.Phase = "preparing-restore"
+	if err := m.storeStatus(id, status, false); err != nil {
+		return journal{}, err
 	}
-	release, e := m.cfg.Control.Maintenance(ctx)
+	if err := ctx.Err(); err != nil {
+		return journal{}, err
+	}
+	if m.lifetime.Err() != nil {
+		return journal{}, ErrInvalid
+	}
+	if err := m.writeJournal(state); err != nil {
+		return journal{}, classified(FailureRecoveryRequired, err)
+	}
+	return state, nil
+}
+
+func (m *Manager) restore(ctx context.Context, j *job, state journal) error {
+	if err := m.check("restore-dispatch"); err != nil {
+		return classified(FailureRecoveryRequired, err)
+	}
+	dir := filepath.Join(m.root, state.Recovery)
+	// Only snapshot policy after the drain: a reader may still be committing
+	// an email transition.
+	release, e := m.beginMaintenance(ctx)
 	if e != nil {
 		// The accepted attempt has durable evidence even when draining normal
 		// admissions fails. Startup will publish its interrupted outcome.
 		return classified(FailureRecoveryRequired, e)
 	}
 	defer release()
+	state.EmailPolicyVersion, e = m.emailPolicyVersion(ctx)
+	if e != nil {
+		return classified(FailureRecoveryRequired, e)
+	}
+	if state.EmailPolicyVersion == 1 {
+		if _, e = m.currentEmailPolicy(ctx); e != nil {
+			return classified(FailureRecoveryRequired, e)
+		}
+	} else {
+		state.EmailDisabled, e = m.cfg.Control.LegacyEmailDisabled()
+		if e != nil {
+			return classified(FailureRecoveryRequired, e)
+		}
+	}
+	if e := m.writeJournal(state); e != nil {
+		return classified(FailureRecoveryRequired, e)
+	}
 	workErr := func() error {
 		if state.Start != nil {
 			if e := m.publish(ctx, *state.Start); e != nil {
@@ -946,8 +1070,10 @@ func (m *Manager) restore(ctx context.Context, j *job) error {
 		if e = m.protect(ctx, j.manifest.Paths); e != nil {
 			return e
 		}
-		if e = m.cfg.Control.DisableEmail(); e != nil {
-			return e
+		if state.EmailPolicyVersion == 0 {
+			if e = m.cfg.Control.DisableEmail(); e != nil {
+				return e
+			}
 		}
 		if e = m.check("protections-applied"); e != nil {
 			return e
@@ -1005,7 +1131,7 @@ func (m *Manager) restore(ctx context.Context, j *job) error {
 	if e = m.resolve(recoveryCtx, state); e != nil {
 		return classified(FailureRecoveryRequired, errors.Join(workErr, e))
 	}
-	if e = m.clear(); e != nil {
+	if e = m.finishAdmission(recoveryCtx, nil); e != nil {
 		return classified(FailureRecoveryRequired, errors.Join(workErr, e))
 	}
 	if workErr != nil {
