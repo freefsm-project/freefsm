@@ -76,6 +76,26 @@ func TestItemFacetsThroughProductionHTTP(t *testing.T) {
 	assertContains(t, body, "No activity")
 }
 
+func TestItemActivityDistinguishesSharedFromExplicitZeroCompany(t *testing.T) {
+	pool, _, router, sessions, company, admin := permissionHTTPFixture(t)
+	ctx := context.Background()
+	cookie := sessionCookie(t, ctx, sessions, admin)
+	for _, name := range []string{"Shared catalog history", "Zero company history", "Foreign catalog history"} {
+		itemPost(t, router, cookie, "/items", url.Values{"name": {name}, "type": {"service"}}, 303)
+	}
+	// Retained events must follow the current Item's visibility.
+	if _, err := pool.Exec(ctx, `UPDATE items SET company_id=CASE name
+		WHEN 'Zero company history' THEN 0
+		WHEN 'Foreign catalog history' THEN $1::bigint
+		ELSE NULL END WHERE name IN ('Shared catalog history','Zero company history','Foreign catalog history')`, company+1); err != nil {
+		t.Fatal(err)
+	}
+	body := requestBody(t, router, cookie, "GET", "/activity?type=item", 200)
+	assertContains(t, body, "Shared catalog history")
+	assertNotContains(t, body, "Foreign catalog history")
+	assertNotContains(t, body, "Zero company history")
+}
+
 func itemPost(t *testing.T, router http.Handler, cookie *http.Cookie, path string, values url.Values, want int) string {
 	t.Helper()
 	values = currentJobFormValues(t, router, cookie, path, values)

@@ -70,7 +70,14 @@ func TestMasterRecordContactLocationDisclosuresPostgres(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT id FROM statuses WHERE category_key='job:completed' ORDER BY id LIMIT 1`).Scan(&completed); err != nil {
 		t.Fatal(err)
 	}
-	job := client.Job.Create().SetCompanyID(company).SetCustomerID(customer.ID).SetCustomerContactID(linked.ID).SetLocationID(linkedLocation.ID).SetJobType("PRIVATE explicit Job").SetStatusID(completed).SaveX(ctx)
+	// A legacy writer replaced membership but retained the old scalar Contact.
+	job := client.Job.Create().SetCompanyID(company).SetCustomerID(customer.ID).SetCustomerContactID(primary.ID).SetLocationID(linkedLocation.ID).SetJobType("PRIVATE explicit Job").SetStatusID(completed).SaveX(ctx)
+	if _, err := pool.Exec(ctx, `DELETE FROM job_contacts WHERE job_id=$1`, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO job_contacts(job_id,contact_id) VALUES($1,$2)`, job.ID, linked.ID); err != nil {
+		t.Fatal(err)
+	}
 	var archivedJob int64
 	if err := pool.QueryRow(ctx, `INSERT INTO jobs(company_id,customer_id,customer_contact_id,location_id,job_type,status_id) VALUES($1,$2,$3,$4,'PRIVATE archived Job',$5) RETURNING id`, company, customer.ID, linked.ID, linkedLocation.ID, completed).Scan(&archivedJob); err != nil {
 		t.Fatal(err)
@@ -128,7 +135,7 @@ func TestMasterRecordContactLocationDisclosuresPostgres(t *testing.T) {
 			}
 			disclosedID, rows := masterRecordCSV(t, service, actor, d.Kind(), options)
 			if rows[0]["job_links_json"] != "[]" {
-				t.Fatal("primary default invented a Job link")
+				t.Fatalf("Job linked without explicit membership: %v", rows[0])
 			}
 			var links []struct {
 				ID       int64  `json:"id"`
@@ -149,6 +156,9 @@ func TestMasterRecordContactLocationDisclosuresPostgres(t *testing.T) {
 			}
 			if status, err := service.Status(ctx, actor, disclosedID); err != nil || !status.Blocked {
 				t.Fatalf("disclosed Job grant loss not blocked: %+v %v", status, err)
+			}
+			if _, err := service.PrepareDownload(ctx, actor, disclosedID); !errors.Is(err, exports.ErrUnavailable) {
+				t.Fatalf("download after Job View loss: %v", err)
 			}
 			if _, err := pool.Exec(ctx, `INSERT INTO authorization_grants VALUES($1,'job.view','A'),($1,'job.archived.view','A')`, role); err != nil {
 				t.Fatal(err)

@@ -178,12 +178,12 @@ func (h *EstimateHandler) Show(w http.ResponseWriter, r *http.Request) {
 	files, _ := h.fileSvc.List(r.Context(), u.CompanyID, objectref.New(objectref.TypeEstimate, id))
 	d.FileList = templates.FileListPageData{Files: filesToRows(r.Context(), files), ObjectID: id, ObjectType: "estimate"}
 	if u != nil {
-		history, historyErr := h.deliverySvc.History(r.Context(), u.CompanyID, delivery.DocumentRef{Type: "estimate", ID: id})
+		history, historyErr := deliveryHistoryRows(r, h.deliverySvc, u.CompanyID, delivery.DocumentRef{Type: "estimate", ID: id})
 		if historyErr != nil {
 			internalServerError(w, r, "load estimate delivery history", historyErr)
 			return
 		}
-		d.Deliveries = deliveryHistoryRows(history)
+		d.Deliveries = history
 	}
 	ctx := middleware.WithPageHeaderTitle(r.Context(), e.Title)
 	templates.EstimateShow(d).Render(ctx, w)

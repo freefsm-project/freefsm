@@ -7,10 +7,85 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
 )
+
+func TestWorkflowReviewRejectsConcurrentChanges(t *testing.T) {
+	for _, tc := range []struct{ name, cutoff, table, change string }{
+		{"definition", "042_", "companies", `UPDATE statuses SET name='Changed during review' WHERE id=(SELECT min(id) FROM statuses)`},
+		{"reference", "044_", "statuses", `UPDATE jobs SET status_id=NULL`},
+		{"empty", "044_", "statuses", `DELETE FROM statuses`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := workflowUpgradeFixture(t, tc.cutoff)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if _, err := db.Pool.Exec(ctx, `INSERT INTO customers(display_name,company_id)
+				VALUES('Original',(SELECT min(id) FROM companies));
+				INSERT INTO jobs(customer_id,company_id,job_type,status_id)
+				SELECT id,company_id,'Service',(SELECT min(s.id) FROM statuses s JOIN status_workflows w
+					ON w.id=s.workflow_id WHERE w.object_type='job') FROM customers`); err != nil {
+				t.Fatal(err)
+			}
+			review, err := db.WorkflowPreflight(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustMigrationScan(t, db.Pool.QueryRow(ctx, `SELECT jsonb_object_agg(s.id::text,
+				CASE w.object_type WHEN 'invoice' THEN 'invoice:sent' WHEN 'estimate' THEN 'estimate:estimate'
+				ELSE w.object_type||':pending' END) FROM statuses s JOIN status_workflows w ON w.id=s.workflow_id`), &review.Mappings)
+			data, err := json.Marshal(review)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "review.json")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("FREEFSM_WORKFLOW_MAPPING_FILE", path)
+			before := historyLedger(t, db)
+			writer, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Rollback(context.Background())
+			if _, err := writer.Exec(ctx, `LOCK TABLE `+tc.table+` IN ROW EXCLUSIVE MODE`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writer.Exec(ctx, tc.change); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- db.Migrate(ctx, MigrationFS()) }()
+			for {
+				var waiting bool
+				mustMigrationScan(t, writer.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_locks WHERE relation=$1::text::regclass
+					AND NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))`, tc.table), &waiting)
+				if waiting {
+					break
+				}
+				select {
+				case err := <-done:
+					t.Fatalf("migration returned before cutover: %v", err)
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			if err := writer.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err == nil || !strings.Contains(err.Error(), "workflow review is stale") {
+				t.Fatalf("expected stale review refusal, got %v", err)
+			}
+			if !slices.Equal(before, historyLedger(t, db)) {
+				t.Fatal("committed a checkpoint using stale approval")
+			}
+		})
+	}
+}
 
 func TestWorkflowUpgradeRequiresReviewedMeanings(t *testing.T) {
 	// The production migration runner must stop before interpreting even familiar
@@ -56,6 +131,22 @@ func TestWorkflowUpgradeRequiresReviewedMeanings(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("FREEFSM_WORKFLOW_MAPPING_FILE", path)
+	// A copied snapshot must not authorize a different set of evidence.
+	altered := inventory
+	altered.Evidence = json.RawMessage(`{"statuses":[],"workflows":[],"references":[]}`)
+	edited, err := json.Marshal(altered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, edited, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Migrate(ctx, MigrationFS()); err == nil || !strings.Contains(err.Error(), "workflow review is stale") {
+		t.Fatalf("altered evidence with original snapshot: %v", err)
+	}
+	if err = os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err = db.Migrate(ctx, MigrationFS()); err != nil {
 		t.Fatal(err)
 	}

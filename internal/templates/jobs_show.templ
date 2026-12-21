@@ -30,12 +30,6 @@ templ JobShow(p JobDetail) {
 							<button>Create Estimate</button>
 						</form>
 					}
-					if detailCan(ctx,"create-next") {
-						<form action={ templ.URL(fmt.Sprintf("/jobs/%d/create-next-occurrence", p.ID)) } method="post">
-							<input type="hidden" name="csrf_token" value={ csrfToken(ctx) }/>
-							<button type="submit">Create Next Occurrence</button>
-						</form>
-					}
 					if detailCan(ctx,"archive") {
 						<form action={ templ.URL(fmt.Sprintf("/jobs/%d/delete", p.ID)) } method="post" hx-confirm="Delete this job?">
 							<input type="hidden" name="csrf_token" value={ csrfToken(ctx) }/>

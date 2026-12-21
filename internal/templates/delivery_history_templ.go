@@ -412,7 +412,7 @@ func DeliveryHistory(objectType string, objectID int64, rows []DeliveryHistoryRo
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
-				if row.CanRetry && !archived && detailCan(ctx, "delivery-retry") {
+				if row.CanRetry && !archived {
 					templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 43, "<form action=\"")
 					if templ_7745c5c3_Err != nil {
 						return templ_7745c5c3_Err

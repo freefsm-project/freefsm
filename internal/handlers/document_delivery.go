@@ -66,17 +66,34 @@ func writeDeliveryError(w http.ResponseWriter, r *http.Request, err error, data 
 	}
 }
 
-func deliveryHistoryRows(items []delivery.Summary) []templates.DeliveryHistoryRow {
+func deliveryHistoryRows(r *http.Request, svc *delivery.Service, company int64, ref delivery.DocumentRef) ([]templates.DeliveryHistoryRow, error) {
+	items, err := svc.History(r.Context(), company, ref)
+	if err != nil {
+		return nil, err
+	}
+	var candidates []int64
+	for _, item := range items {
+		if item.SenderRecorded && (item.State == "failed" || item.State == "bounced") {
+			candidates = append(candidates, item.ID)
+		}
+	}
+	var retry map[int64]bool
+	if req, ok := authorization.FromContext(r.Context()); ok && len(candidates) > 0 {
+		retry, err = req.Service.DeliveryRetryOptions(r.Context(), req.Actor, ref.Type, ref.ID, candidates)
+		if err != nil {
+			return nil, err
+		}
+	}
 	rows := make([]templates.DeliveryHistoryRow, 0, len(items))
 	for _, item := range items {
-		rows = append(rows, templates.DeliveryHistoryRow{ID: item.ID, State: item.State, Recipients: strings.Join(item.To, ", "), QueuedAt: deliveryTime(item.CreatedAt), AcceptedAt: deliveryTime(item.AcceptedAt), DeliveredAt: deliveryTime(item.DeliveredAt), BouncedAt: deliveryTime(item.BouncedAt), FailedAt: deliveryTime(item.FailedAt), OpenedAt: deliveryTime(item.LastOpenAt), OpenCount: item.OpenCount, Attempts: item.LifetimeAttemptCount, LastError: item.LastError, CanRetry: item.SenderRecorded && (item.State == "failed" || item.State == "bounced"), RetryKey: uuid.NewString()})
+		rows = append(rows, templates.DeliveryHistoryRow{ID: item.ID, State: item.State, Recipients: strings.Join(item.To, ", "), QueuedAt: deliveryTime(item.CreatedAt), AcceptedAt: deliveryTime(item.AcceptedAt), DeliveredAt: deliveryTime(item.DeliveredAt), BouncedAt: deliveryTime(item.BouncedAt), FailedAt: deliveryTime(item.FailedAt), OpenedAt: deliveryTime(item.LastOpenAt), OpenCount: item.OpenCount, Attempts: item.LifetimeAttemptCount, LastError: item.LastError, CanRetry: retry[item.ID], RetryKey: uuid.NewString()})
 		row := &rows[len(rows)-1]
 		row.NextAttemptAt, row.FirstOpenAt, row.TrackingEnabled = deliveryTime(item.NextAttemptAt), deliveryTime(item.FirstOpenAt), item.TrackingEnabled
 		for _, e := range item.Events {
 			row.Events = append(row.Events, templates.DeliveryEventRow{At: deliveryTime(&e.At), Kind: e.Kind, State: e.State, Reason: e.Reason, Provider: e.Provider, Attempt: e.Attempt, Evidence: e.Evidence})
 		}
 	}
-	return rows
+	return rows, nil
 }
 
 func deliveryTime(value *time.Time) string {

@@ -597,7 +597,6 @@ type JobDetail struct {
 	EndTimeDisplay           string
 	ArrivalWindowDisplay     string
 	DueDateDisplay           string
-	NextOccurrenceStart      string
 	Notes                    string
 	TechNotes                string
 	FileList                 FileListPageData
@@ -634,7 +633,7 @@ type JobListPageData struct {
 type JobFormPageData struct {
 	FieldBaseline           string
 	Pricing                 *LineItemEditorData
-	RetainedProjectID       int64
+	RetainContact           bool
 	AssetCustomFields       []CustomFieldDisplay
 	ProjectCustomFields     []CustomFieldDisplay
 	Job                     *JobDetail
@@ -653,7 +652,6 @@ type JobFormPageData struct {
 	ExistingAssignmentsJSON string
 	ExistingSubtasksJSON    string
 	CustomFields            []CustomFieldDisplay
-	PendingNextOccurrence   bool
 }
 
 func customerFormTitle(isNew bool) string {

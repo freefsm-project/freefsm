@@ -140,7 +140,7 @@ func ActivityTarget(ctx context.Context, tx pgx.Tx, p Principal, typ string, id 
 	}
 	var company int64
 	_ = json.Unmarshal(row["company_id"], &company)
-	if company != p.CompanyID && !(typ == "item" && company == 0) {
+	if company != p.CompanyID && !(typ == "item" && string(row["company_id"]) == "null") {
 		err = ErrNotFound
 		return
 	}
@@ -1004,7 +1004,12 @@ func currentServiceActivityAsset(ctx context.Context, tx pgx.Tx, p Principal, jo
 		return ErrForbidden
 	}
 	var visible bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM jobs j JOIN job_assignments a ON a.job_id=j.id JOIN assets equipment ON equipment.id=j.asset_id AND equipment.company_id=j.company_id AND equipment.customer_id=j.customer_id AND equipment.deleted_at IS NULL WHERE j.id=$1 AND equipment.id=$2 AND j.company_id=$3 AND j.deleted_at IS NULL AND a.user_id=$4)`, job, asset, p.CompanyID, p.UserID).Scan(&visible)
+	err := tx.QueryRow(ctx, `SELECT EXISTS(
+		SELECT 1 FROM jobs j JOIN job_assignments a ON a.job_id=j.id
+		JOIN job_asset_links l ON l.job_id=j.id AND l.customer_id=j.customer_id AND l.operational AND l.unlinked_at IS NULL
+		JOIN assets equipment ON equipment.id=l.asset_id AND equipment.company_id=j.company_id AND equipment.customer_id=j.customer_id AND equipment.deleted_at IS NULL
+		WHERE j.id=$1 AND equipment.id=$2 AND j.company_id=$3 AND j.deleted_at IS NULL AND a.user_id=$4
+	)`, job, asset, p.CompanyID, p.UserID).Scan(&visible)
 	if err != nil {
 		return err
 	}

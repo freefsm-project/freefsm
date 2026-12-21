@@ -81,6 +81,51 @@ func (s *Service) AuthorizeDeliveryRetry(ctx context.Context, tx pgx.Tx, a Actor
 	return nil
 }
 
+// DeliveryRetryOptions filters history candidates without loading frozen bytes.
+// AuthorizeDeliveryRetry independently rechecks these grants at commit.
+func (s *Service) DeliveryRetryOptions(ctx context.Context, a Actor, kind string, id int64, candidates []int64) (map[int64]bool, error) {
+	p, err := s.Principal(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	q := s.reads(ctx)
+	for _, permission := range []string{"delivery.request", "pdf.download"} {
+		if _, err := pdfDocumentAccess(ctx, q, p, kind, id, permission); err != nil {
+			if err == ErrForbidden || err == ErrNotFound {
+				return nil, nil
+			}
+			return nil, err
+		}
+	}
+	ref, err := objectref.Parse(kind, id)
+	if err != nil {
+		return nil, err
+	}
+	_, err = fileAccess(ctx, q, p, a, ref, "file.download", 0, false)
+	if err != nil && err != ErrForbidden {
+		return nil, err
+	}
+	canDownloadFiles := err == nil
+	// Pre-attachment rows have NULL snapshots, as in delivery.ReviewRetry.
+	rows, err := q.Query(ctx, `SELECT id FROM document_deliveries
+		WHERE company_id=$1 AND document_type=$2 AND document_id=$3
+		AND id=ANY($4) AND ($5 OR coalesce(jsonb_array_length(attachment_snapshots),0)=0)`,
+		p.CompanyID, kind, id, candidates, canDownloadFiles)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	options := make(map[int64]bool)
+	for rows.Next() {
+		var deliveryID int64
+		if err := rows.Scan(&deliveryID); err != nil {
+			return nil, err
+		}
+		options[deliveryID] = true
+	}
+	return options, rows.Err()
+}
+
 func (s *Service) AuditDeliveryRetry(ctx context.Context, tx pgx.Tx, a Actor, kind string, id, delivery int64, reason string, attribution ...map[string]any) error {
 	p, err := principal(ctx, tx, a, false)
 	if err != nil {

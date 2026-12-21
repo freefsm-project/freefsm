@@ -1,0 +1,178 @@
+# Upgrade fixtures and restart gate (#111)
+
+**Blocked for contraction and release.** Baseline `28d2b88290040725a4fe26d4935db1f044bb75ad`.
+The [batch ledger](batches.md) describes what the code does. The evidence below
+is scoped to the named builds, sources and observations. A tag is a source for
+making a fixture; it is not a database snapshot, mapping approval or test result.
+
+## Installed sources
+
+The [#109 inventory](../v1-ticket-109-evidence.md#tagged-historical-source-inventory)
+pins the peeled commit and migration tree for **each** of these 23 pre-v1 tags.
+The frontier is the largest numeric prefix on that tag, not a replay recipe.
+Equal frontiers can have different gaps, initializers, data and credentials.
+
+| Source tags | Frontier, in order | Historical controls and outstanding evidence |
+|---|---|---|
+| v0.1.0, v0.2.0 | 033, 034 | 19 workflow definitions in original pre-044 controls. v0.2.0 has dashboard layouts without the later invoiced-status peer at 032. |
+| v0.3.0, v0.3.1, v0.3.2, v0.3.3, v0.3.4, v0.3.5, v0.3.6 | 036, 036, 037, 038, 039, 039, 039 | 20 definitions including Invoiced; separate reviewed workflow and access decisions required. |
+| v0.4.0, v0.4.1, v0.4.2, v0.4.3 | 039, 041, 041, 041 | Same 20-definition limitation. No positive witness for redirecting a referenced duplicate Status on those installations. |
+| v0.5.0, v0.5.1, v0.5.2, v0.5.3, v0.5.4 | 045, 046, 047, 048, 049 | Original host demo recipes failed on first Job (23514); separate previous-installed controls succeeded. Native v0.5.0 and v0.5.1 sources partial. |
+| v0.5.5, v0.5.6, v0.5.7, v0.6.0, v0.7.0 | 051, 051, 051, 053, 053 | Paired direct controls; pending authorization is not post-cutover access. Rich v0.7.0 remains blocked as described below. |
+| v1.0.0-rc.1 (`e25e34cd7bda74d2264269419744f260dee2e85d`) | 126_list_state | Only published prerelease in this inventory. 170 up files; current tree adds 126_online_execution_fence, 127 and 128. No earlier stable v1 in inventory. Recheck releases and add every new source before qualification. |
+
+### What was actually exercised
+
+* [Candidate A and revised guardian report](../v1-ticket-109-evidence.md):
+  A's initial 39 host fixtures yielded 11 completions and 28 refusals (27 Asset,
+  one workflow). Separate controls eventually exercised all 23 tags on host,
+  Debian and FreeBSD, directly in both modes. Thirteen required fresh,
+  source-specific workflow review. Named comparisons and repeat runs succeeded;
+  full cross-mode digests differed. History was empty in the broad native
+  controls. Strict legacy access comparisons failed pending independent review.
+  The separate authenticated cutovers on paired host-originated clones did
+  not qualify the original guest accounts. Neither historical decisions nor
+  historical grant counts are defaults for another installation.
+* Revised guardian: populated pairs covered previous-installed v0.7.0 with
+  Job files, two 075 branch histories with transfer chunks and time facts,
+  and a PDF adaptation with payments, allocations, reversal, Credit,
+  application, PDF versions, queued Delivery events, grants and audit.
+  Gating dispatch preserved queue comparisons; an earlier ungated startup
+  changed attempts/events. The original rich v0.7.0 source with inconsistent
+  links refused at Asset review (55 → 55), preserving archived and hidden
+  Estimates **on refusal only**. Keep it blocked. A separate gap-free
+  synthetic 100 → 126 control preserved archive and Convert/Revert/Convert
+  cycles; a stale 126 recipe missing 101/102 has no eligible history.
+* `1a227f6`, before this baseline: [host](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-7863856303)
+  and [native](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-7869672076)
+  development checks included synthetic migrations, negative preflight,
+  partial failure and signal handling. [Published RC1 → development → RC1](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-7874443437)
+  passed on Debian 13 and FreeBSD 14.5 with PostgreSQL 16.16: stopped dump,
+  independent copies, explicit rerun, startup, selected facts, login,
+  candidate-only write and cold rollback. File sentinel only. Earlier
+  encrypted rollback drills used other builds. [Clean loaded service stops](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-7874872945)
+  witnessed restart of export and Delivery work, not forced recovery or
+  SMTP acceptance.
+
+## Exact-source and interruption controls
+
+1. `cmd/freefsm/main.go` shares maintenance startup for `-migrate` and
+   ordinary startup. Resolve interrupted restore before migration. Check
+   compatibility, stored integrations/keys and `CheckMigrationSource` before
+   `Migrate`; import email policy in a separate transaction before completion.
+   Explicit mode exits; normal mode must finish startup before admitting work.
+   Direct `Migrate` alone bypasses the production source check.
+2. [Source check](../../internal/database/migration_source.go): read-only,
+   repeatable-read inventory. Require application-schema CREATE, tracked users,
+   non-null unique text/varchar names, no foreign migration names or untracked
+   populated bootstrap. Check durable tables in both directions and selected
+   physical markers. Pending DDL needs effective ownership, ledger insertion
+   where present and TEMP for workflow migration. Check duplicate Primary
+   Locations and legacy Item facets before earlier SQL can commit. This is
+   not a checksum of all installed SQL or a proof of every row invariant.
+3. Compare **full names**, sorted bytewise. A gap below the frontier must be
+   a suffix of omissions below that frontier in one
+   [pinned history](../../internal/database/migration_histories.txt) that
+   includes the frontier. This permits a stopped initializer or interrupted
+   fill of earlier peers, not arbitrary holes. `TestMigrationGapInventoryMatchesSources`
+   checks Git objects. `TestExactSourceInstalledHistories` uses SQL and an
+   initializer overlay from `9b0ad4d0` and `0bede469`, not today's 075 prefix.
+   Check 074 routines, 075 scope/title markers, both 126 shapes, 127 policy
+   markers and 128 function, column and schema-bound default. See
+   `TestRestoreAndListMigrationParents` and `TestOperationEpochMigrationSource`.
+   Never add/delete ledger entries to make a source pass.
+4. One transaction per missing file, including its ledger insert. Prior
+   commits survive later failure; PostgreSQL sequence advancement need not
+   roll back. Keep maintenance in force. Confirm persisted checkpoint and
+   source facts, resolve the reported blocker with reviewed evidence and
+   repeat preflight. `TestInterruptedFreshInitializationResumes` and
+   `TestInterruptedInitializationDoesNotAuthorizeChangedData` cover fresh
+   provenance, not authority to seed an installed system.
+5. [Process tests](../../cmd/freefsm/migration_installation_test.go):
+   `TestMigrationPreflightAndPartialFailure` rejects an invalid ledger,
+   gaps, privileges and physical drift; failed 126 recording rolls back its
+   DDL while 125 remains. `TestSignalDuringInstalledMigration` interrupts
+   both modes at that uncommitted insert, checks no listener/worker or
+   changed selected facts, then restarts. `TestMigrationModesPreserveInstalledFacts`
+   compares selected installed data. These do not cover every interruption
+   point. The #109 host unsupported-build recovery test witnessed a worker
+   claim after recovery, pending migration and policy import; exact-candidate
+   native ordering remains open.
+
+## Ticket-local database checks: prior run
+
+Before the activity and custom-field extension below, on the #111 working
+tree based on `28d2b88`, both
+[tagged-source checks](../../internal/database/tagged_archive_upgrade_test.go)
+passed (two roots, zero skips). PostgreSQL 18.6, fresh socket-only cluster,
+restricted database owner, explicit disposable `FREEFSM_TEST_DATABASE_URL`:
+
+```sh
+GOMAXPROCS=2 go test -count=1 -p=1 -v ./internal/database -run '^TestTagged(ArchiveAndConversionUpgrade|AmbiguousLinkRefusal)$'
+```
+
+Both use today's runner with SQL from v0.7.0 commit `4d0a97ee` (migration
+tree `9b04cc352b93b5a581c137d9a2254e84f1c65cd9`). Each creates its own
+synthetic rows and File, without historical fixtures or approvals.
+
+* **Upgrade and rerun:** Convert → Revert → Convert on one Estimate, plus a
+  separate archived Estimate. The original File moved to Invoice 73001,
+  back to the Estimate and then to 73002. After each run its bytes,
+  metadata, uploader and current parent matched, without a backfilled digest
+  or publication. Selected document facts, next number, both complete cycles
+  and three original operation rows matched. All three keys remained
+  reserved with unknown client. Writes to the archived Estimate, hidden
+  Estimate and reverted Invoice were rejected.
+* **Refusal and retry:** a separate source also has an Asset and a Job for
+  different Customers in the same company. The association inventory exposed
+  the cross-Customer link with unknown effective date. `CheckMigrationSource`
+  accepted the schema; `Migrate` refused twice at association review. All
+  application table row sets including the ledger, sequence values and
+  `is_called` flags, and the transferred File bytes matched after each refusal.
+  No mapping was supplied. Association review is required for observed
+  Assets generally; this does not prove only inconsistent links block.
+
+These are database preservation tests. The synthetic operations do not
+establish legacy request replay, old-product authentication, actual upload
+or download, production startup, or resolution of the blocked rich source.
+
+### Additional fixture coverage (outside the prior run)
+
+The shared synthetic source now follows v0.7.0's
+[`Convert`, `Revert`, `logActivity` and `Result`](https://github.com/freefsm-project/freefsm/blob/4d0a97ee316753214410502e98f88613edbf7adc/internal/conversion/conversion.go).
+It records `estimate_converted` on the Estimate twice and the intervening
+`invoice_conversion_reverted` on Invoice 73001. The comparison includes the
+original activity IDs, company, actors, targets, actions, metadata and times.
+Two synthetic text definitions explicitly share `service-area`; each receipt
+contains `SourceCustomFields` and `InvoiceCustomFields` with the same value
+and distinct definition IDs. The upgrade test compares both definitions,
+document values and complete receipts across migration and rerun. The fixture
+supplies these facts before migration. It establishes no pairing or missing
+history for an installed source. The earlier pass does not verify this extension.
+
+## Next preservation checks
+
+* Exercise the same history through a prior product build. Include nonzero
+  settlement and queued Delivery with dispatch isolated for comparison.
+  Verify actual File retrieval and operation recovery under current grants.
+* For qualification freeze exact source and candidate binaries, OS, PG,
+  root/role and sanitized input manifests. Use newly provisioned synthetic
+  installations with their own decisions. Never reuse a prior approval or
+  rewrite a failing source. Stop writers; preserve a verified, compatible
+  cold database **and** durable files, configuration and external keys.
+  Compare independent explicit/startup clones against the same original,
+  then repeat and restart each. Isolate external effects and observe worker
+  changes separately. Compare inherited ledger times, IDs, links, archived
+  and hidden states, numbers and allocator floors, original actors and
+  unknowns, balances and immutable events, receipts, settings, access and
+  file hashes. Adjudicate generated identities relationally; record unexplained
+  differences. Probe authenticated allow/deny after approved cutover.
+* On failure keep access closed. Cold rollback uses the **previous binary**
+  and its compatible pre-upgrade generation together, never down SQL,
+  mixed binaries or an older binary on upgraded data. Verify prior login,
+  files, links, money and absence of candidate-only writes on a separate
+  destination. Product archive restore has separate build/schema and
+  session/mail rules. Exact-candidate native historical parity, full rollback,
+  destructive recovery ordering and release provenance remain open in
+  [#109](https://github.com/freefsm-project/freefsm/issues/109) and
+  [#112](https://github.com/freefsm-project/freefsm/issues/112).

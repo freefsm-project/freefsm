@@ -119,30 +119,22 @@ func jobMasters(ctx context.Context, q queryer, p Principal, a Actor, jobID int6
 	if !p.Allows("job.view", Assigned) {
 		return out, ErrNotFound
 	}
-	var contact, location, project, projectReference []byte
+	var location, project, projectReference []byte
 	err := q.QueryRow(ctx, `SELECT
- CASE WHEN $4 AND c.id IS NOT NULL THEN jsonb_build_object('id',c.id,'name',trim(c.first_name||' '||c.last_name),'role_title',c.role_title,'phone',c.phone,'email',c.email,'service_notes',c.service_notes) END,
- CASE WHEN $5 AND l.id IS NOT NULL THEN jsonb_build_object('id',l.id,'title',l.title,'address_1',l.address_1,'address_2',l.address_2,'city',l.city,'state',l.state,'zip_code',l.zip_code,'latitude',l.latitude,'longitude',l.longitude,'access_notes',l.access_notes,'service_notes',l.service_notes) END,
- CASE WHEN $6 AND p.id IS NOT NULL AND (p.deleted_at IS NULL OR $7) THEN jsonb_build_object('name',p.name,'description',p.description,'status',coalesce(ps.name,''),'progress',CASE WHEN ps.category_key='project:completed' THEN 100 ELSE p.completion_percentage END,'planned_start_date',p.planned_start_date::text,'planned_end_date',p.planned_end_date::text,'location',coalesce(pl.title,''),'location_archived',pl.deleted_at IS NOT NULL,'service_notes',p.service_notes) END,
- CASE WHEN $6 AND p.deleted_at IS NOT NULL THEN jsonb_build_object('name',p.name,'archived',true) END
+ CASE WHEN $4 AND l.id IS NOT NULL THEN jsonb_build_object('id',l.id,'title',l.title,'address_1',l.address_1,'address_2',l.address_2,'city',l.city,'state',l.state,'zip_code',l.zip_code,'latitude',l.latitude,'longitude',l.longitude,'access_notes',l.access_notes,'service_notes',l.service_notes) END,
+ CASE WHEN $5 AND p.id IS NOT NULL AND (p.deleted_at IS NULL OR $6) THEN jsonb_build_object('name',p.name,'description',p.description,'status',coalesce(ps.name,''),'progress',CASE WHEN ps.category_key='project:completed' THEN 100 ELSE p.completion_percentage END,'planned_start_date',p.planned_start_date::text,'planned_end_date',p.planned_end_date::text,'location',coalesce(pl.title,''),'location_archived',pl.deleted_at IS NOT NULL,'service_notes',p.service_notes) END,
+ CASE WHEN $5 AND p.deleted_at IS NOT NULL THEN jsonb_build_object('name',p.name,'archived',true) END
  FROM jobs j JOIN job_assignments a ON a.job_id=j.id
- LEFT JOIN customer_contacts c ON c.id=j.customer_contact_id AND c.customer_id=j.customer_id AND c.company_id=j.company_id AND c.deleted_at IS NULL
  LEFT JOIN locations l ON l.id=j.location_id AND l.object_type='customer' AND l.object_id=j.customer_id AND l.company_id=j.company_id AND l.deleted_at IS NULL
  LEFT JOIN projects p ON p.id=j.project_id AND p.customer_id=j.customer_id AND p.company_id=j.company_id
  LEFT JOIN statuses ps ON ps.id=p.status_id
  LEFT JOIN locations pl ON pl.id=p.location_id AND pl.object_type='customer' AND pl.object_id=p.customer_id AND pl.company_id=p.company_id
- WHERE j.id=$1 AND j.company_id=$2 AND a.user_id=$3 AND j.deleted_at IS NULL`, jobID, p.CompanyID, a.UserID, p.Allows("contact.view", Context), p.Allows("location.view", Context), p.Allows("project.view", Context), p.Allows("project.archived.view", All)).Scan(&contact, &location, &project, &projectReference)
+ WHERE j.id=$1 AND j.company_id=$2 AND a.user_id=$3 AND j.deleted_at IS NULL`, jobID, p.CompanyID, a.UserID, p.Allows("location.view", Context), p.Allows("project.view", Context), p.Allows("project.archived.view", All)).Scan(&location, &project, &projectReference)
 	if err == pgx.ErrNoRows {
 		return out, ErrNotFound
 	}
 	if err != nil {
 		return out, err
-	}
-	if len(contact) > 0 {
-		out.Contact = &JobContactContext{}
-		if err = json.Unmarshal(contact, out.Contact); err != nil {
-			return out, err
-		}
 	}
 	if len(location) > 0 {
 		out.Location = &JobLocationContext{}
@@ -163,17 +155,23 @@ func jobMasters(ctx context.Context, q queryer, p Principal, a Actor, jobID int6
 		}
 	}
 	if p.Allows("contact.view", Context) {
-		rows, err := q.Query(ctx, `SELECT c.id,trim(c.first_name||' '||c.last_name),c.role_title,c.phone,c.email,c.service_notes FROM job_contacts jc JOIN jobs j ON j.id=jc.job_id JOIN customer_contacts c ON c.id=jc.contact_id AND c.customer_id=j.customer_id AND c.company_id=j.company_id WHERE j.id=$1 AND j.company_id=$2 AND j.deleted_at IS NULL AND c.deleted_at IS NULL AND EXISTS(SELECT 1 FROM job_assignments WHERE job_id=j.id AND user_id=$3) ORDER BY c.id`, jobID, p.CompanyID, a.UserID)
+		rows, err := q.Query(ctx, `SELECT c.id,trim(c.first_name||' '||c.last_name),c.role_title,c.phone,c.email,c.service_notes, jc.contact_id IS NOT DISTINCT FROM j.customer_contact_id
+ FROM job_contacts jc JOIN jobs j ON j.id=jc.job_id JOIN customer_contacts c ON c.id=jc.contact_id AND c.customer_id=j.customer_id AND c.company_id=j.company_id WHERE j.id=$1 AND j.company_id=$2 AND j.deleted_at IS NULL AND c.deleted_at IS NULL AND EXISTS(SELECT 1 FROM job_assignments WHERE job_id=j.id AND user_id=$3) ORDER BY c.id`, jobID, p.CompanyID, a.UserID)
 		if err != nil {
 			return out, err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var c JobContactContext
-			if err := rows.Scan(&c.ID, &c.Name, &c.RoleTitle, &c.Phone, &c.Email, &c.ServiceNotes); err != nil {
+			var selected bool
+			if err := rows.Scan(&c.ID, &c.Name, &c.RoleTitle, &c.Phone, &c.Email, &c.ServiceNotes, &selected); err != nil {
 				return out, err
 			}
 			out.Contacts = append(out.Contacts, c)
+			// The compatibility selection can only name an authorized member.
+			if selected {
+				out.Contact = &c
+			}
 		}
 		if err := rows.Err(); err != nil {
 			return out, err

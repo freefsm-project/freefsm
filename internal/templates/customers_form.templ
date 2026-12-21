@@ -25,7 +25,7 @@ templ CustomerForm(p CustomerFormPageData) {
 					</article>
 					<article class="dashboard-panel">
 						@DashboardSubcardTop("Tags")
-						@TagWidget(TagWidgetData{BaseURL: fmt.Sprintf("/customers/%d", p.Customer.ID), Tags: p.Tags, AllTags: p.AllTags, ReadOnly: !canManageOperational(ctx)})
+						@TagWidget(TagWidgetData{BaseURL: fmt.Sprintf("/customers/%d", p.Customer.ID), Tags: p.Tags, AllTags: p.AllTags})
 					</article>
 				</aside>
 			</div>

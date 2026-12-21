@@ -64,7 +64,7 @@ type Category struct {
 }
 
 var Categories = []Category{
-	{JobNew, Job, false, true}, {JobTravelTime, Job, false, true}, {JobInProgress, Job, false, true}, {JobPending, Job, false, true}, {JobCompleted, Job, true, true}, {JobCanceled, Job, true, true},
+	{JobNew, Job, false, true}, {JobTravelTime, Job, false, true}, {JobInProgress, Job, false, true}, {JobPending, Job, false, true}, {JobCompleted, Job, false, true}, {JobCanceled, Job, false, true},
 	{ProjectNew, Project, false, true}, {ProjectInProgress, Project, false, true}, {ProjectPending, Project, false, true}, {ProjectCompleted, Project, true, true}, {ProjectCanceled, Project, true, true},
 	{EstimateDraft, Estimate, false, true}, {EstimateEstimate, Estimate, false, true}, {EstimateSent, Estimate, false, true}, {EstimateAccepted, Estimate, false, true}, {EstimateRejected, Estimate, false, true}, {EstimateCompleted, Estimate, true, true},
 	{InvoiceDraft, Invoice, false, true}, {InvoiceInvoiced, Invoice, false, true}, {InvoiceSent, Invoice, false, true}, {InvoicePartiallyPaid, Invoice, false, false}, {InvoicePaid, Invoice, false, false}, {InvoiceVoid, Invoice, true, true},
@@ -156,7 +156,12 @@ func DefaultCreationCategory(typ ObjectType) CategoryKey {
 }
 
 func IsClosed(key CategoryKey) bool {
-	return key == JobCompleted || key == JobCanceled || key == ProjectCompleted || key == ProjectCanceled || key == EstimateCompleted || key == InvoiceVoid
+	for _, category := range Categories {
+		if category.Key == key {
+			return category.Closed
+		}
+	}
+	return false
 }
 func CountsAsCompletion(key CategoryKey) bool {
 	return key == JobCompleted || key == ProjectCompleted || key == EstimateCompleted

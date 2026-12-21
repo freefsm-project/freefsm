@@ -88,23 +88,37 @@ func (s *Service) Subtasks(ctx context.Context, a Actor, jobID int64) (Checklist
 	return result, err
 }
 
-// subtaskChecklist reads recorded facts within its caller's authorized snapshot.
-// Inventory/review is owned by the checklist service, never invented by sync.
-func subtaskChecklist(ctx context.Context, tx pgx.Tx, jobID int64) (Checklist, error) {
+func currentChecklist(ctx context.Context, tx pgx.Tx, jobID int64) (Checklist, error) {
 	result := Checklist{Entries: []Subtask{}, History: []SubtaskHistory{}}
-	err := func() error {
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM subtask_legacy_reviews WHERE job_id=$1 AND reviewed_at IS NULL)`, jobID).Scan(&result.ReviewRequired); err != nil {
-			return err
+	// Match subtaskInventory for late imports even before the first review.
+	// A JSON array alone cannot establish identity, even if it contains UUIDs.
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM subtask_legacy_reviews WHERE job_id=$1 AND reviewed_at IS NULL)
+		OR (EXISTS(SELECT 1 FROM jobs WHERE id=$1 AND subtasks<>'[]'::jsonb)
+		    AND NOT EXISTS(SELECT 1 FROM job_subtasks WHERE job_id=$1))`, jobID).Scan(&result.ReviewRequired); err != nil {
+		return result, err
+	}
+	if result.ReviewRequired {
+		return result, nil
+	}
+	all, err := subtaskRows(ctx, tx, jobID)
+	if err != nil {
+		return result, err
+	}
+	for _, v := range all {
+		if v.RemovedAt == nil {
+			result.Entries = append(result.Entries, v)
 		}
-		all, err := subtaskRows(ctx, tx, jobID)
-		if err != nil {
-			return err
-		}
-		for _, v := range all {
-			if v.RemovedAt == nil {
-				result.Entries = append(result.Entries, v)
-			}
-		}
+	}
+	return result, nil
+}
+
+// subtaskChecklist reads recorded facts within its caller's authorized snapshot.
+func subtaskChecklist(ctx context.Context, tx pgx.Tx, jobID int64) (Checklist, error) {
+	result, err := currentChecklist(ctx, tx, jobID)
+	if err != nil {
+		return result, err
+	}
+	err = func() error {
 		rows, err := tx.Query(ctx, `SELECT id,subtask_id::text,actor_id,accepted_at,action,before_value,after_value FROM subtask_history WHERE job_id=$1 ORDER BY id`, jobID)
 		if err != nil {
 			return err

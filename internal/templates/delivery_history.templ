@@ -65,7 +65,7 @@ templ DeliveryHistory(objectType string, objectID int64, rows []DeliveryHistoryR
 					}
 					</ol>
 				</details>
-				if row.CanRetry && !archived && detailCan(ctx,"delivery-retry") {
+				if row.CanRetry && !archived {
 					<form action={ templ.URL(fmt.Sprintf("/%ss/%d/deliveries/%d/retry", objectType, objectID, row.ID)) } method="post">
 						<input type="hidden" name="csrf_token" value={ csrfToken(ctx) }/><input type="hidden" name="idempotency_key" value={ row.RetryKey }/>
 						<label>Retry reason<input name="reason" required/></label><button type="submit">Queue retry</button>

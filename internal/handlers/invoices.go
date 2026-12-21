@@ -170,20 +170,15 @@ func (h *InvoiceHandler) Show(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if i.JobID != nil && *i.JobID > 0 && h.policySvc.CanAccessObject(r.Context(), u.ID, u.Role, objectref.New(objectref.TypeJob, *i.JobID), policyRead) {
-		job, _ := h.jobSvc.GetByID(r.Context(), *i.JobID)
-		if job != nil && job.AssetID != nil && *job.AssetID > 0 {
-			if req, ok := authorization.FromContext(r.Context()); ok {
-				links, err := req.Service.LinkedJobAssets(r.Context(), req.Actor, job.ID)
-				if err != nil {
-					authorizationError(w, r, err)
-					return
-				}
-				for _, link := range links {
-					if link.AssetID == *job.AssetID && link.Operational && link.CanNavigate {
-						d.AssetID = link.AssetID
-						d.AssetName = link.Number + " · " + link.Name
-					}
-				}
+		if req, ok := authorization.FromContext(r.Context()); ok {
+			link, err := req.Service.InvoiceAsset(r.Context(), req.Actor, id, *i.JobID)
+			if err != nil {
+				authorizationError(w, r, err)
+				return
+			}
+			if link != nil {
+				d.AssetID = link.AssetID
+				d.AssetName = link.Number + " · " + link.Name
 			}
 		}
 	}
@@ -225,12 +220,12 @@ func (h *InvoiceHandler) Show(w http.ResponseWriter, r *http.Request) {
 	files, _ := h.fileSvc.List(r.Context(), u.CompanyID, objectref.New(objectref.TypeInvoice, id))
 	d.FileList = templates.FileListPageData{Files: filesToRows(r.Context(), files), ObjectID: id, ObjectType: "invoice"}
 	if u != nil {
-		history, historyErr := h.deliverySvc.History(r.Context(), u.CompanyID, delivery.DocumentRef{Type: "invoice", ID: id})
+		history, historyErr := deliveryHistoryRows(r, h.deliverySvc, u.CompanyID, delivery.DocumentRef{Type: "invoice", ID: id})
 		if historyErr != nil {
 			internalServerError(w, r, "load invoice delivery history", historyErr)
 			return
 		}
-		d.Deliveries = deliveryHistoryRows(history)
+		d.Deliveries = history
 	}
 	ctx := middleware.WithPageHeaderTitle(r.Context(), i.Title)
 	templates.InvoiceShow(d).Render(ctx, w)
@@ -606,9 +601,13 @@ func (h *InvoiceHandler) Finalize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid id", 400)
 		return
 	}
-	_, err = h.svc.GetByID(r.Context(), id)
-	if err != nil {
-		http.NotFound(w, r)
+	req, ok := authorization.FromContext(r.Context())
+	if !ok {
+		authorizationError(w, r, authorization.ErrForbidden)
+		return
+	}
+	if err := req.Service.ParentAccess(r.Context(), req.Actor, "invoice", id, "invoice.finalize"); err != nil {
+		authorizationError(w, r, err)
 		return
 	}
 	u, _ := middleware.UserFromContext(r.Context())
@@ -621,7 +620,7 @@ func (h *InvoiceHandler) Finalize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "only draft invoices can be finalized", http.StatusConflict)
 		return
 	}
-	err = h.statusflow.FinalizeInvoice(r.Context(), statusflow.Actor{ID: u.ID, CompanyID: u.CompanyID, Role: u.Role}, id)
+	err = h.statusflow.FinalizeInvoice(r.Context(), statusflow.Actor{ID: u.ID, CompanyID: u.CompanyID}, id)
 	if err != nil {
 		statusflowHTTPError(w, err)
 		return

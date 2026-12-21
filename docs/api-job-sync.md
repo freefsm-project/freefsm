@@ -62,6 +62,10 @@ authority; Clock acceptance still rechecks the original Job. See
 * Customer: identity, display/person/organization names, Kind, phone/email,
   Service Notes.
 * Explicit Contact(s): identity, name, role/title, phone/email, Service Notes.
+  `masters.contacts` contains only active, authorized members of the Job's
+  explicit Contact links. `masters.contact` appears only when the recorded
+  selection is one of those members. A stale selection grants no access;
+  neither the first remaining member nor the Customer's Primary is substituted.
 * Location: identity, title, service address, coordinates, Access/Service Notes.
 * Operational Asset(s): identity, Number/name/class/type/status/serial,
   manufacturer/model, installed/warranty dates, current Location identity/title,
@@ -162,6 +166,30 @@ their earlier purge observations cannot be reconstructed safely; installed Job
 identities and domain records are preserved.
 Denials purge even if the error body cannot be parsed. No remote-erasure promise
 is made for disconnected clients or exported copies.
+
+### Contact upgrade and pending work
+
+**Before the first post-upgrade sync**, reconcile unsent edits and uncertain
+operations against the old installation. Even a read can trigger a purge.
+
+The Contact change preserves the installed snapshot format. With unchanged
+access and links, valid pages and cursors continue to work for Jobs with no
+selection or a valid selected Contact. The upgrade alone creates no delta.
+
+If a baseline records a selection that is now stale, a visible member is
+removed, or a valid selection is cleared even while membership stays the
+same, replay returns HTTP 409 `resnapshot_required` with `purge_and_resnapshot`.
+This invalidates existing sync snapshots for that user/session across
+projections, including saved successors. A fresh snapshot omits stale
+selections. Clearing an already omitted stale selection causes no further reset.
+
+On this disposition the protected reference client clears local credentials,
+cached data and sensitive pending content, retaining only nonsensitive
+operation evidence. **Unsubmitted edits can be lost.** Restore recovery's
+locked review does not apply. Reauthorize and sync without old tokens.
+A purge says nothing about mutation outcomes:
+check [original receipts](operation-receipts.md) where authorized; never infer
+failure or automatically resubmit.
 
 ## Reference exerciser and executable conformance
 

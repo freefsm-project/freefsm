@@ -627,7 +627,11 @@ func (h *ProjectHandler) ProjectOptions(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "invalid id", http.StatusBadRequest)
 		return
 	}
-	projects, _ := h.svc.ListByCustomer(r.Context(), customerID)
+	projects, err := h.svc.ListByCustomer(r.Context(), customerID)
+	if err != nil {
+		middleware.ServiceUnavailable(w, r)
+		return
+	}
 	selected, _ := strconv.ParseInt(r.URL.Query().Get("selected"), 10, 64)
 	templates.ProjectOptions(projectOptions(projects), selected).Render(r.Context(), w)
 }

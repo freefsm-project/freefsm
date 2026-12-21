@@ -241,7 +241,7 @@ func CollectionActions(typ string, id int64, label string) templ.Component {
 				return templ_7745c5c3_Err
 			}
 		}
-		if navigationRecordPermission(ctx, typ, id, "archive") && canManageOperational(ctx) {
+		if navigationRecordPermission(ctx, typ, id, "archive") {
 			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 15, "<form action=\"")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err

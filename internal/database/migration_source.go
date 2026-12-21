@@ -139,6 +139,14 @@ func (db *DB) CheckMigrationSource(ctx context.Context) error {
 		if err := checkMigrationMarkers(ctx, tx, gaps); err != nil {
 			return err
 		}
+		if !needsWorkflow {
+			if err := checkInstalledVoidSettlement(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if err := checkCommentOwnership(ctx, tx); err != nil {
+			return err
+		}
 		// These columns already exist at 003. Reject the ambiguous designation
 		// on the source before earlier pending steps (including settlement) can
 		// commit. Migration 058 repeats the check at cutover.

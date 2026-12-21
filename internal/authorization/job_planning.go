@@ -54,8 +54,8 @@ func JobStatusDependencies(ctx context.Context, tx pgx.Tx, companyID, id int64, 
 }
 
 // JobInputs validates independently selected masters inside the committing
-// details transaction. Retained historical links do not become new selections.
-func (s *Service) JobInputs(ctx context.Context, tx pgx.Tx, a Actor, id, customerID int64, replacing bool, links map[string]int64) error {
+// details transaction. Nil retains the locked value; zero explicitly clears it.
+func (s *Service) JobInputs(ctx context.Context, tx pgx.Tx, a Actor, id, customerID int64, replacing bool, links map[string]*int64) error {
 	p, err := principal(ctx, tx, a, false)
 	if err != nil {
 		return err
@@ -100,18 +100,48 @@ func (s *Service) JobInputs(ctx context.Context, tx pgx.Tx, a Actor, id, custome
 		return nil
 	}
 	for _, kind := range []string{"project", "location", "contact", "asset"} {
-		selected := links[kind]
+		if links[kind] == nil {
+			continue
+		}
+		selected := *links[kind]
 		if selected == old[kind] {
+			// An unchanged selection still needs current View. A scalar-only
+			// Contact is historical evidence, never a membership selection.
+			if selected != 0 && !p.Allows(kind+".view", All) {
+				if kind != "contact" {
+					return ErrNotFound
+				}
+				var linked bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM job_contacts WHERE job_id=$1 AND contact_id=$2)`, id, selected).Scan(&linked); err != nil {
+					return err
+				}
+				if linked {
+					return ErrNotFound
+				}
+			}
 			continue
 		}
 		if !p.Allows("job.relations.edit", All) {
 			return ErrForbidden
 		}
-		if selected == 0 {
-			continue
-		}
 		if !p.Allows(kind+".view", All) {
 			return ErrNotFound
+		}
+		// Changing the scalar also removes its previous membership through
+		// job_contact_mirror. Check that removal even for an explicit clear.
+		if kind == "contact" && old[kind] != 0 && !p.Allows("contact.archived.view", All) {
+			var hidden bool
+			if err := tx.QueryRow(ctx, `SELECT coalesce((
+				SELECT c.deleted_at IS NOT NULL FROM job_contacts jc JOIN customer_contacts c ON c.id=jc.contact_id
+				WHERE jc.job_id=$1 AND jc.contact_id=$2 FOR UPDATE OF c),false)`, id, old[kind]).Scan(&hidden); err != nil {
+				return err
+			}
+			if hidden {
+				return ErrNotFound
+			}
+		}
+		if selected == 0 {
+			continue
 		}
 		table, owner := kind+"s", "customer_id"
 		if kind == "contact" {

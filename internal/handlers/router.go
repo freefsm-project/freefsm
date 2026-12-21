@@ -309,7 +309,7 @@ func NewWithRequestLimits(db *pgxpool.Pool, entClient *ent.Client, sessions *ser
 		registerWorkReports(r)
 		registerFinancialReports(r)
 		registerAudit(r, db)
-		r.With(middleware.DispatcherOrAdmin).Get("/customers/{id}/projects/options", projectHandler.ProjectOptions)
+		r.With(collectionRead("project")).Get("/customers/{id}/projects/options", projectHandler.ProjectOptions)
 		r.With(collectionRead("asset")).Get("/customers/{id}/assets/options", jobHandler.AssetOptions)
 		r.Route("/items", func(r chi.Router) {
 			registerCollectionList(r, authority, "/", "items", "", itemHandler.List)
@@ -423,11 +423,13 @@ func NewWithRequestLimits(db *pgxpool.Pool, entClient *ent.Client, sessions *ser
 		r.With(detailsAccess("estimate")).Post("/estimates", estimateHandler.Create)
 		r.With(detailsAccess("invoice")).Get("/invoices/new", invoiceHandler.Create)
 		r.With(detailsAccess("invoice")).Post("/invoices", invoiceHandler.Create)
-		r.Group(func(r chi.Router) {
-			r.Use(middleware.DispatcherOrAdmin)
-			r.With(activeObjectGuard(objectref.TypeJob)).Post("/jobs/{id}/create-next-occurrence", jobHandler.CreateNextOccurrence)
-			r.With(activeObjectGuard(objectref.TypeJob)).Post("/jobs/{id}/cancel-next-occurrence", jobHandler.CancelNextOccurrence)
-		})
+		// Old forms scheduled an unreviewed copy or deleted a Job. Neither
+		// operation is valid under reviewed dispatch and retained Job history.
+		rejectLegacyOccurrence := func(w http.ResponseWriter, r *http.Request) {
+			authorizationError(w, r, authorization.ErrForbidden)
+		}
+		r.Post("/jobs/{id}/create-next-occurrence", rejectLegacyOccurrence)
+		r.Post("/jobs/{id}/cancel-next-occurrence", rejectLegacyOccurrence)
 
 		// Assigned technicians may create documents from their Jobs and manage them.
 		r.Get("/commercial/tax-preview", commercialTaxPreview)
@@ -481,12 +483,8 @@ func NewWithRequestLimits(db *pgxpool.Pool, entClient *ent.Client, sessions *ser
 		r.With(activeObjectGuard(objectref.TypeInvoice)).Post("/invoices/{id}/delete", invoiceHandler.Delete)
 		r.Post("/estimates/{id}/restore", estimateHandler.Restore)
 		r.Post("/invoices/{id}/restore", invoiceHandler.Restore)
-		// Office-only billing entry points.
-		r.Group(func(r chi.Router) {
-			r.Use(middleware.DispatcherOrAdmin)
-			r.With(activeObjectGuard(objectref.TypeCustomer)).Get("/customers/{id}/create-invoice", invoiceHandler.CreateFromCustomer)
-			r.With(activeObjectGuard(objectref.TypeInvoice)).Post("/invoices/{id}/finalize", invoiceHandler.Finalize)
-		})
+		r.With(activeObjectGuard(objectref.TypeCustomer)).Get("/customers/{id}/create-invoice", invoiceHandler.CreateFromCustomer)
+		r.Post("/invoices/{id}/finalize", invoiceHandler.Finalize)
 
 		// Vocabulary configuration and parent-bounded tagging have independent grants.
 		r.With(vocabularyGuard("tags", false)).Get("/tags", tagHandler.List)

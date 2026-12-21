@@ -41,7 +41,12 @@ func syncReadModel(ctx context.Context, tx pgx.Tx, p Principal, a Actor, scope s
  'start_time',j.start_time,'end_time',j.end_time,'due_date',j.due_date::text,
  'arrival_window_start',j.arrival_window_start,'arrival_window_end',j.arrival_window_end,
  'timezone',coalesce(cs.timezone,'UTC')),
- jsonb_build_array(j.customer_id,j.project_id,j.location_id,j.customer_contact_id,
+ jsonb_build_array(j.customer_id,j.project_id,j.location_id,
+ -- Keep the installed selection slot, with NULL for a stale selection.
+ (SELECT jc.contact_id FROM job_contacts jc
+  JOIN customer_contacts c ON c.id=jc.contact_id AND c.company_id=j.company_id
+    AND c.customer_id=j.customer_id AND c.deleted_at IS NULL
+  WHERE jc.job_id=j.id AND jc.contact_id=j.customer_contact_id),
  EXISTS(SELECT 1 FROM job_assignments a WHERE a.job_id=j.id AND a.user_id=$2),
  (SELECT deleted_at IS NOT NULL FROM projects WHERE id=j.project_id))::text
  FROM jobs j LEFT JOIN statuses s ON s.id=j.status_id LEFT JOIN company_settings cs ON cs.company_id=j.company_id
@@ -155,6 +160,7 @@ func syncReadModel(ctx context.Context, tx pgx.Tx, p Principal, a Actor, scope s
 				anchor = append(anchor, fmt.Sprintf("contact:%d", c.ID))
 			}
 			if masters.Contact != nil {
+				// Installed anchors repeat the selected member after the ordered list.
 				anchor = append(anchor, fmt.Sprintf("contact:%d", masters.Contact.ID))
 			}
 			if masters.Location != nil {

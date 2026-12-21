@@ -480,6 +480,17 @@ func TestActivityServiceEntryHistoryRequiresCurrentOperationalAssetHTTP(t *testi
 	client.Job.UpdateOneID(j.ID).ClearAssetID().SaveX(ctx)
 	assertNotContains(t, requestBody(t, router, cookie, "GET", "/activity", 200), "Revised service summary")
 	requestBody(t, router, cookie, "GET", path+"/download", 410)
+
+	// An explicit operational link restores context without populating the
+	// legacy single-Asset slot. Recheck both the feed and the export reader.
+	adminCookie := sessionCookie(t, ctx, sessions, admin)
+	masterPost(t, router, adminCookie, fmt.Sprintf("/jobs/%d/assets", j.ID), url.Values{"action": {"link"}, "asset_id": {fmt.Sprint(a.ID)}}, 303)
+	assertContains(t, requestBody(t, router, cookie, "GET", "/activity", 200), "Revised service summary")
+	path = masterPost(t, router, cookie, "/activity/export", url.Values{"operation_id": {newOperationKey()}}, 303)
+	if _, err := exports.Product(pool).ProcessOne(ctx); err != nil {
+		t.Fatal(err)
+	}
+	assertContains(t, requestBody(t, router, cookie, "GET", path+"/download", 200), "Revised service summary")
 }
 
 func TestActivityFinancialFactsAndReversalAuthorityHTTP(t *testing.T) {

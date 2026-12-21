@@ -143,7 +143,7 @@ func pdfSource(ctx context.Context, q queryer, p Principal, kind string, id int6
  (SELECT jsonb_agg(jsonb_build_array(al.id,pdf_review_revision('job_asset_links',al.id)) ORDER BY al.id) FROM job_asset_links al WHERE al.job_id=j.id AND al.asset_id=j.asset_id)) END,
  coalesce((SELECT revision FROM pdf_field_source_revisions WHERE document_type=$3 AND document_id=d.id),1))
  FROM ` + kind + `s d LEFT JOIN customers c ON c.id=d.customer_id LEFT JOIN jobs j ON j.id=d.job_id
- LEFT JOIN assets asset ON asset.id=j.asset_id AND asset.customer_id=j.customer_id AND asset.deleted_at IS NULL AND EXISTS(SELECT 1 FROM job_asset_links al WHERE al.job_id=j.id AND al.asset_id=asset.id AND al.operational AND al.unlinked_at IS NULL)
+ ` + invoiceAssetJoin + `
  ` + statusJoin + ` JOIN company_settings cs ON cs.company_id=d.company_id
  CROSS JOIN LATERAL (SELECT jsonb_build_object('business_name',cs.business_name,'address',cs.address,'city',cs.city,'state',cs.state,'zip',cs.zip,'phone',cs.phone,'email',cs.email,'tax_id',cs.tax_id,'invoice_color',cs.invoice_color,'invoice_footer',cs.invoice_footer,'invoice_logo_path',cs.invoice_logo_path,'pdf_show_line_item_descriptions',cs.pdf_show_line_item_descriptions,'timezone',cs.timezone,'date_format',cs.date_format,'invoice_payment_terms',d.terms) AS presentation) presentation
  CROSS JOIN LATERAL (SELECT jsonb_build_object(

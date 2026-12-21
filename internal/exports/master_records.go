@@ -208,12 +208,11 @@ func snapshotMaster(ctx context.Context, tx pgx.Tx, p authorization.Principal, r
 		ref += ` || jsonb_build_object('location',CASE WHEN ` + lVisible + ` THEN jsonb_build_object('id',l.id,'archived',l.deleted_at IS NOT NULL) END)`
 		args = append(args, p.Allows("location.view", authorization.All), p.Allows("location.archived.view", authorization.All))
 	} else {
-		// Explicit links alone establish this collection; a primary Customer
-		// default never implies a Job link. EXISTS also deduplicates the legacy
-		// single-contact mirror and the current many-contact relationship.
+		// Only canonical membership establishes a Contact link. The retained
+		// single-contact scalar can outlive membership.
 		linked := `j.location_id=m.id`
 		if resource == "contact" {
-			linked = `(j.customer_contact_id=m.id OR EXISTS(SELECT 1 FROM job_contacts jc WHERE jc.job_id=j.id AND jc.contact_id=m.id))`
+			linked = `EXISTS(SELECT 1 FROM job_contacts jc WHERE jc.job_id=j.id AND jc.contact_id=m.id)`
 		}
 		joins += ` LEFT JOIN LATERAL (SELECT
 		 coalesce(jsonb_agg(jsonb_build_object('id',j.id,'title',j.job_type,'archived',j.deleted_at IS NOT NULL) ORDER BY j.id),'[]'::jsonb) AS links,

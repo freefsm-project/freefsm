@@ -12,7 +12,7 @@ templ JobForm(p JobFormPageData) {
 			<p>Dates and times use { companyTimeZone(ctx) }.</p>
 			<label>
 				Customer <small class="required-marker">*</small>
-				<select name="customer_id" id="job-customer-select" required disabled?={ p.Job.ID>0 && !canMaster(ctx,"customer.view") }>
+				<select name="customer_id" id="job-customer-select" required disabled?={ p.Job.ID>0 && (!canAllRecords(ctx,"customer.view") || p.Customers==nil) }>
 					<option value="">Select a customer...</option>
 					for _, c := range p.Customers {
 						<option value={ fmt.Sprintf("%d", c.Value) } selected?={ p.Job.CustomerID == c.Value }>{ c.Label }</option>
@@ -27,32 +27,48 @@ templ JobForm(p JobFormPageData) {
 					<label><input type="checkbox" name="replace_customer" value="true"/> Replace Customer deliberately and clear all operational Location, Project, Contact and Asset links. Linked Estimates and editable Draft Invoices move to this Customer and recalculate under current adjustment and tax rules, including exemption. Recorded PDF versions remain unchanged. Finalized or settled Invoices and Service Entries block replacement.</label>
 				}
 				if canAllRecords(ctx,"job.relations.edit") {
-					<a href={ templ.URL(fmt.Sprintf("/jobs/%d/contacts",p.Job.ID)) }>Manage explicit Job Contacts</a>
+					<a href={ templ.URL(fmt.Sprintf("/jobs/%d/links",p.Job.ID)) }>Manage relationships</a>
+					if canAllRecords(ctx,"contact.view") {
+						<a href={ templ.URL(fmt.Sprintf("/jobs/%d/contacts",p.Job.ID)) }>Manage explicit Job Contacts</a>
+					}
 				}
 			}
+			{{ canEditRelations := canAllRecords(ctx,"job.relations.edit") }}
+			{{ projectLocked := !canEditRelations || !canAllRecords(ctx,"project.view") || (p.Job.ID>0 && p.Projects==nil) }}
+			{{ locationLocked := !canEditRelations || !canAllRecords(ctx,"location.view") || (p.Job.ID>0 && p.Locations==nil) }}
+			{{ assetLocked := !canEditRelations || !canAllRecords(ctx,"asset.view") || (p.Job.ID>0 && p.Assets==nil) }}
+			{{ contactLocked := p.RetainContact || !canEditRelations || !canAllRecords(ctx,"customer.view") || !canAllRecords(ctx,"contact.view") }}
 			<div class="grid">
 				<label>
 					Project (optional)
 					<span class="select-with-action">
-						<select name="project_id" id="job-project-select" disabled?={ !canMaster(ctx,"job.relations.edit") || !canMaster(ctx,"project.view") } data-retained-project={ fmt.Sprint(p.RetainedProjectID) } data-selected={ fmt.Sprintf("%d", p.Job.ProjectID) }>
-							<option value="0">No project</option>
+						<select name="project_id" id="job-project-select" disabled?={ projectLocked } data-selected={ fmt.Sprintf("%d", p.Job.ProjectID) }>
+							if p.Job.ID>0 && p.Projects==nil {
+								<option value="">Keep unchanged</option>
+							} else {
+								<option value="0">No project</option>
+							}
 							for _, pr := range p.Projects {
 								<option value={ fmt.Sprintf("%d", pr.Value) } selected?={ p.Job.ProjectID == pr.Value }>{ pr.Label }</option>
 							}
 						</select>
-						<button type="button" class="outline select-action-button" onclick="openJobCreateModal('project')">Create</button>
+						<button type="button" class="outline select-action-button" disabled?={ projectLocked } onclick="openJobCreateModal('project')">Create</button>
 					</span>
 				</label>
 				<label>
 					Location (optional)
 					<span class="select-with-action">
-						<select name="location_id" id="job-location-select" disabled?={ !canMaster(ctx,"job.relations.edit") || !canMaster(ctx,"location.view") } data-selected={ fmt.Sprintf("%d", p.Job.LocationID) }>
-							<option value="0">No location</option>
+						<select name="location_id" id="job-location-select" disabled?={ locationLocked } data-selected={ fmt.Sprintf("%d", p.Job.LocationID) }>
+							if p.Job.ID>0 && p.Locations==nil {
+								<option value="">Keep unchanged</option>
+							} else {
+								<option value="0">No location</option>
+							}
 							for _, l := range p.Locations {
 								<option value={ fmt.Sprintf("%d", l.Value) } selected?={ p.Job.LocationID == l.Value }>{ l.Label }</option>
 							}
 						</select>
-						<button type="button" class="outline select-action-button" onclick="openJobCreateModal('location')">Create</button>
+						<button type="button" class="outline select-action-button" disabled?={ locationLocked } onclick="openJobCreateModal('location')">Create</button>
 					</span>
 				</label>
 			</div>
@@ -60,22 +76,33 @@ templ JobForm(p JobFormPageData) {
 		<label>
 			Asset (optional)
 			<span class="select-with-action">
-				<select name="asset_id" id="job-asset-select" disabled?={ !canMaster(ctx,"job.relations.edit") || !canMaster(ctx,"asset.view") } data-selected={ fmt.Sprintf("%d", p.Job.AssetID) }>
-					<option value="0">No asset</option>
+				<select name="asset_id" id="job-asset-select" disabled?={ assetLocked } data-selected={ fmt.Sprintf("%d", p.Job.AssetID) }>
+					if p.Job.ID>0 && p.Assets==nil {
+						<option value="">Keep unchanged</option>
+					} else {
+						<option value="0">No asset</option>
+					}
 					for _, a := range p.Assets {
 						<option value={ fmt.Sprintf("%d", a.Value) } selected?={ p.Job.AssetID == a.Value }>{ a.Label }</option>
 					}
 				</select>
-				<button type="button" class="outline select-action-button" onclick="openJobCreateModal('asset')">Create</button>
+				<button type="button" class="outline select-action-button" disabled?={ assetLocked } onclick="openJobCreateModal('asset')">Create</button>
 			</span>
 			</label>
 		<label>
 			Contact (optional)
 			<span class="select-with-action">
-				<select name="customer_contact_id" id="contact-select" disabled?={ !canMaster(ctx,"job.relations.edit") || !canMaster(ctx,"contact.view") } data-selected={ fmt.Sprintf("%d", p.Job.ContactID) }>
-					<option value="0">No contact</option>
+				<select name="customer_contact_id" id="contact-select" disabled?={ contactLocked } data-selected={ fmt.Sprintf("%d", p.Job.ContactID) }>
+					if p.RetainContact {
+						<option value="">Keep unchanged</option>
+					} else {
+						<option value="0">No contact</option>
+						if p.Job.ContactID>0 {
+							<option value={ fmt.Sprint(p.Job.ContactID) } selected>Retain current Contact</option>
+						}
+					}
 				</select>
-				<button type="button" class="outline select-action-button" onclick="openJobCreateModal('contact')">Create</button>
+				<button type="button" class="outline select-action-button" disabled?={ contactLocked } onclick="openJobCreateModal('contact')">Create</button>
 			</span>
 		</label>
 	</div>
@@ -143,11 +170,7 @@ templ JobForm(p JobFormPageData) {
 			</fieldset>
 			<div class="entity-form-actions">
 				<button type="submit">Save</button>
-				if p.PendingNextOccurrence {
-					<button type="submit" class="outline" formaction={ templ.URL(fmt.Sprintf("/jobs/%d/cancel-next-occurrence", p.Job.ID)) } formmethod="post" formnovalidate>Cancel</button>
-				} else {
-					<a href={ templ.URL(navigationReturnURL(ctx, "/jobs")) } role="button" class="outline">Cancel</a>
-				}
+				<a href={ templ.URL(navigationReturnURL(ctx, "/jobs")) } role="button" class="outline">Cancel</a>
 			</div>
 		</form>
 		@templ.Raw(`<script>
@@ -186,7 +209,7 @@ templ JobForm(p JobFormPageData) {
 				// value in the same position; submission is separately blocked until
 				// lookup succeeds, so a failed refresh never silently means Clear.
 				let value = jobLookupValues.get(select);
-				if (hold && select.name) {
+				if (hold && select.name && select.value !== '') {
 					if (!value) { value = document.createElement('input'); value.type = 'hidden'; value.name = select.name; select.after(value); jobLookupValues.set(select, value); }
 					value.value = select.value;
 				} else if (value) { value.remove(); jobLookupValues.delete(select); }
@@ -225,11 +248,14 @@ templ JobForm(p JobFormPageData) {
 				const changedCustomer = select.dataset.lookupCustomer !== customerID;
 				select.dataset.lookupCustomer = customerID;
 				const desired = String(changedCustomer ? 0 : (selectedID || 0));
-				select.dataset.selected = desired;
+				const withheld = !changedCustomer && select.dataset.withheld === 'true';
+				if (!withheld) select.dataset.selected = desired;
 				if (changedCustomer || !url) select.innerHTML = emptyHTML;
 				if (!url) { holdJobChoice(select, false); jobChoiceNotice(select, 'empty', ''); return Promise.resolve(true); }
-				if (desired !== '0' && ![...select.options].some(option => option.value === desired)) select.add(new Option('Current selection (checking availability)', desired));
-				select.value = desired;
+				if (!withheld) {
+					if (desired !== '0' && ![...select.options].some(option => option.value === desired)) select.add(new Option('Current selection (checking availability)', desired));
+					select.value = desired;
+				}
 				if (!select.dataset.lookupManaged) {
 					select.dataset.lookupManaged = 'true';
 					select.addEventListener('change', () => {
@@ -244,7 +270,7 @@ templ JobForm(p JobFormPageData) {
 				return jobLookupsReady.then(() => {
 					if (controller.signal.aborted || !select.isConnected || select.dataset.refreshRequest !== requestID) throw new DOMException('Lookup superseded', 'AbortError');
 					timeout = setTimeout(() => controller.abort(), 15000);
-					return fetch(url + '?selected=' + encodeURIComponent(desired), {cache: 'no-store', signal: controller.signal});
+					return fetch(url + '?selected=' + encodeURIComponent(withheld ? '0' : desired), {cache: 'no-store', signal: controller.signal});
 				})
 					.then(async response => {
 						if (!response.ok || response.redirected) { const error = new Error('lookup unavailable'); error.status = response.redirected ? 401 : response.status; throw error; }
@@ -253,9 +279,10 @@ templ JobForm(p JobFormPageData) {
 						if (!select.isConnected) return;
 						const fragment = document.createElement('template'); fragment.innerHTML = html;
 							const options = [...fragment.content.children];
-							if (!changedCustomer && desired !== '0' && select.dataset.retainedProject === desired && !options.some(option => option.value === desired)) options.push(new Option('Retain historical Project',desired));
 						if (!options.length || options.some(option => option.tagName !== 'OPTION') || !options.some(option => option.value === '0')) throw new Error('invalid option response');
 						select.replaceChildren(...options.map(option => new Option(option.textContent, option.value)));
+						delete select.dataset.withheld;
+						delete select.dataset.selected;
 						holdJobChoice(select, false);
 						if (!options.some(option => option.value === desired)) {
 							const missing = new Option('Previous selection unavailable — choose a permitted replacement', '', true, true); missing.disabled = true; select.prepend(missing); select.value = '';
@@ -264,6 +291,7 @@ templ JobForm(p JobFormPageData) {
 							return false;
 						}
 						select.value = desired;
+						select.dataset.selected = desired;
 						jobChoiceNotice(select, 'ready', options.length === 1 ? 'No available choices for this Customer.' : '');
 						return true;
 					}).catch(error => {
@@ -275,9 +303,9 @@ templ JobForm(p JobFormPageData) {
 						}
 						const denied = [403, 404].includes(error.status);
 						if (denied) {
-							select.innerHTML = emptyHTML;
-							if (desired !== '0') select.add(new Option('Current selection unavailable', desired));
-							select.value = desired;
+							select.replaceChildren(new Option('Current selection unavailable', ''));
+							delete select.dataset.selected;
+							select.dataset.withheld = 'true';
 						}
 						holdJobChoice(select, true);
 						jobChoiceNotice(select, denied ? 'denied' : 'failed', denied ? 'Choices are not accessible. Labels have been removed. Review access and retry before saving.' : 'Choices unavailable. Previous selection is retained, not refreshed. Retry before saving.', () => refreshOptions(select, emptyHTML, url, desired));

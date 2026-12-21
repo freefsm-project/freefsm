@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/freefsm-project/freefsm/internal/config"
 	"github.com/freefsm-project/freefsm/internal/ent"
@@ -463,46 +462,6 @@ func TestJobStatusConfigurationErrorReturnsGeneric503AndLogsSafeContext(t *testi
 	}
 	if strings.Contains(logOutput, "private ent detail") {
 		t.Fatalf("structured log exposed wrapped internal details: %s", logOutput)
-	}
-}
-
-func TestCreateNextOccurrencePassesCompanyAndMapsStatusConfigurationError(t *testing.T) {
-	tests := []struct {
-		name       string
-		result     *ent.Job
-		err        error
-		wantStatus int
-	}{
-		{name: "success", result: &ent.Job{ID: 82, JobType: "Repair"}, wantStatus: http.StatusSeeOther},
-		{name: "status configuration unavailable", err: &services.StatusConfigurationError{CompanyID: 7, ObjectType: "job", Category: "job:new"}, wantStatus: http.StatusServiceUnavailable},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var gotCompanyID, gotSourceID int64
-			h := &JobHandler{
-				canUpdateJob: func(context.Context, int64, string, int64) bool { return true },
-				createNext: func(_ context.Context, companyID, sourceID int64, _ time.Time) (*ent.Job, error) {
-					gotCompanyID, gotSourceID = companyID, sourceID
-					return tt.result, tt.err
-				},
-			}
-			router := chi.NewRouter()
-			router.Post("/jobs/{id}/create-next-occurrence", h.CreateNextOccurrence)
-			req := authenticatedJobRequest(http.MethodPost, "/jobs/41/create-next-occurrence", url.Values{})
-			rr := httptest.NewRecorder()
-			router.ServeHTTP(rr, req)
-
-			if rr.Code != tt.wantStatus {
-				t.Fatalf("status = %d, want %d; body=%q", rr.Code, tt.wantStatus, rr.Body.String())
-			}
-			if gotCompanyID != 7 || gotSourceID != 41 {
-				t.Fatalf("CreateNextOccurrence arguments = company %d, source %d; want company 7, source 41", gotCompanyID, gotSourceID)
-			}
-			if tt.wantStatus == http.StatusServiceUnavailable && rr.Body.String() != "Service temporarily unavailable\n" {
-				t.Fatalf("body = %q, want generic unavailable response", rr.Body.String())
-			}
-		})
 	}
 }
 

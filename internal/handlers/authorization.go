@@ -114,6 +114,8 @@ func bindAuthorization(s *authorization.Service) func(http.Handler) http.Handler
 								permission = "customer.archive"
 							case "restore":
 								permission = "customer.restore"
+							case "create-invoice":
+								permission = "invoice.create"
 							case "credit":
 								permission = "customer.financial.view"
 							}

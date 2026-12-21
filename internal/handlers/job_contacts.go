@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+
 	"github.com/freefsm-project/freefsm/internal/authorization"
 	"github.com/freefsm-project/freefsm/internal/saveaction"
 	"github.com/freefsm-project/freefsm/internal/templates"
 	"github.com/go-chi/chi/v5"
-	"net/http"
-	"strconv"
 )
 
 func jobRelationshipError(w http.ResponseWriter, r *http.Request, err error) {
@@ -26,25 +28,29 @@ func filterJobFormChoices(ctx context.Context, form templates.JobFormPageData) t
 		return form
 	}
 	p, err := r.Service.Principal(ctx, r.Actor)
-	if err != nil {
-		return templates.JobFormPageData{Job: form.Job}
-	}
 	for _, entry := range []struct {
 		permission string
-		selected   int64
+		selected   *int64
 		options    *[]templates.SelectOption
 	}{
-		{"customer.view", form.Job.CustomerID, &form.Customers},
-		{"project.view", form.Job.ProjectID, &form.Projects},
-		{"location.view", form.Job.LocationID, &form.Locations},
-		{"asset.view", form.Job.AssetID, &form.Assets},
+		{"customer.view", &form.Job.CustomerID, &form.Customers},
+		{"project.view", &form.Job.ProjectID, &form.Projects},
+		{"location.view", &form.Job.LocationID, &form.Locations},
+		{"asset.view", &form.Job.AssetID, &form.Assets},
 	} {
-		if !p.Allows(entry.permission, authorization.All) {
+		// A retained target missing from the active choices must not fall
+		// through to a browser's default "No link" selection.
+		unavailable := form.Job.ID > 0 && *entry.selected != 0 && !slices.ContainsFunc(*entry.options, func(o templates.SelectOption) bool {
+			return o.Value == *entry.selected
+		})
+		if unavailable || err != nil || !p.Allows(entry.permission, authorization.All) || !p.Allows("customer.view", authorization.All) {
+			*entry.selected = 0
 			*entry.options = nil
-			if entry.selected > 0 {
-				*entry.options = append(*entry.options, templates.SelectOption{Value: entry.selected, Label: "Retain current link"})
-			}
 		}
+	}
+	if err != nil || !p.Allows("contact.view", authorization.All) || !p.Allows("customer.view", authorization.All) {
+		form.Job.ContactID = 0
+		form.RetainContact = form.Job.ID > 0
 	}
 	if !p.Allows("directory.view", authorization.All) {
 		form.Users = nil
@@ -99,7 +105,12 @@ func (h *JobHandler) Contacts(w http.ResponseWriter, r *http.Request) {
 			}
 			ids = append(ids, id)
 		}
-		if err := req.Service.SetJobContacts(r.Context(), req.Actor, id, ids); err != nil {
+		review := r.PostForm.Get("contact_review")
+		if r.PostForm.Has("contact_review") && (review == "" || len(r.PostForm["contact_review"]) != 1) {
+			http.Error(w, "Invalid Contact review", 400)
+			return
+		}
+		if err := req.Service.SetJobContacts(r.Context(), req.Actor, id, ids, review); err != nil {
 			jobRelationshipError(w, r, err)
 			return
 		}
@@ -130,14 +141,26 @@ func (h *JobHandler) Links(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Invalid relationships", 400)
 			return
 		}
-		var in authorization.JobLinks
-		for name, dest := range map[string]*int64{"project_id": &in.ProjectID, "location_id": &in.LocationID, "asset_id": &in.AssetID} {
+		var in authorization.JobLinkChanges
+		submitted := false
+		for name, dest := range map[string]**int64{"project_id": &in.ProjectID, "location_id": &in.LocationID, "asset_id": &in.AssetID} {
+			if !r.PostForm.Has(name) {
+				continue
+			}
+			submitted = true
+			if len(r.PostForm[name]) == 1 && r.PostForm.Get(name) == "retain" {
+				continue
+			}
 			v, err := strconv.ParseInt(r.PostForm.Get(name), 10, 64)
-			if err != nil || v < 0 {
+			if err != nil || v < 0 || len(r.PostForm[name]) != 1 {
 				http.Error(w, "Invalid relationships", 400)
 				return
 			}
-			*dest = v
+			*dest = &v
+		}
+		if !submitted {
+			http.Error(w, "No relationships submitted", 400)
+			return
 		}
 		if err := req.Service.SetJobLinks(r.Context(), req.Actor, id, in); err != nil {
 			jobRelationshipError(w, r, err)

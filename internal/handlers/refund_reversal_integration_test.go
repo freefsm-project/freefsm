@@ -106,6 +106,7 @@ func TestRefundInvoicePaymentIndependentReversalHTTP(t *testing.T) {
 	historyCheck(t, auth.AssignUser(ctx, authorization.Actor{UserID: admin}, u.ID, role))
 	cookie := sessionCookie(t, ctx, sessions, u.ID)
 	path := fmt.Sprintf("/invoices/%d/payments/%s/reverse", invoice, payment)
+	assertContains(t, requestBody(t, web, cookie, "GET", fmt.Sprintf("/invoices/%d", invoice), 200), "Review Payment reversal")
 	r := url.Values{"idempotency_key": {newOperationKey()}, "effective_date": {"2026-01-03"}, "reason": {"chargeback"}, "reference": {"bank-53"}, "notes": {"External bank notification"}}
 	documentTransactionRequest(t, web, cookie, "POST", path, r, 303)
 	documentTransactionRequest(t, web, cookie, "POST", path, r, 303)

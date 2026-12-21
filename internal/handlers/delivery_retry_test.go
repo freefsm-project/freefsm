@@ -133,16 +133,19 @@ func TestDeliveryManualRetryUsesCurrentIndependentGrantsHTTP(t *testing.T) {
 	cookie := sessionCookie(t, ctx, sessions, user.ID)
 	retry := fmt.Sprintf("%s/deliveries/%d/retry", path, id)
 	command := url.Values{"idempotency_key": {newOperationKey()}, "reason": {"explicit retry of frozen communication"}}
+	assertNotContains(t, requestBody(t, web, cookie, "GET", path, 200), retry)
 	fieldPost(t, web, cookie, retry, command, 403)
 	var revision int64
 	historyCheck(t, pool.QueryRow(ctx, `SELECT revision FROM authorization_roles WHERE id=$1`, role).Scan(&revision))
 	grants = append(grants, authorization.Grant{Permission: "estimate.pdf.download", Scope: authorization.All})
 	_, err = auth.SaveRole(ctx, actor, role, "Explicit retry authority", grants, revision)
 	historyCheck(t, err)
+	assertNotContains(t, requestBody(t, web, cookie, "GET", path, 200), retry)
 	fieldPost(t, web, cookie, retry, command, 403)
 	grants = append(grants, authorization.Grant{Permission: "file.download", Scope: authorization.All})
 	_, err = auth.SaveRole(ctx, actor, role, "Explicit retry authority", grants, revision+1)
 	historyCheck(t, err)
+	assertContains(t, requestBody(t, web, cookie, "GET", path, 200), retry)
 	fieldPost(t, web, cookie, retry, command, 303)
 	fieldPost(t, web, cookie, retry, command, 303)
 	var attempts, cycle int

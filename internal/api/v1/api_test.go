@@ -68,7 +68,7 @@ func TestBearerAuthRevokesSessionWhenPasswordChangeIsRequired(t *testing.T) {
 	}
 }
 
-func TestTechnicianListsAssignedTenantJobsWithoutCommercialFields(t *testing.T) {
+func TestJobListRequiresCanonicalAuthority(t *testing.T) {
 	companyID := int64(12)
 	users := &fakeUsers{byID: &ent.User{ID: 7, CompanyID: &companyID, Role: "technician", IsActive: true}}
 	jobs := &fakeJobs{assigned: []*ent.Job{
@@ -77,21 +77,8 @@ func TestTechnicianListsAssignedTenantJobsWithoutCommercialFields(t *testing.T) 
 	api := New(testDependencies(users, jobs))
 	res := performAuthorized(api, http.MethodGet, "/jobs", nil)
 
-	if res.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", res.Code, res.Body.String())
-	}
-	if jobs.assignedCompanyID != companyID || jobs.assignedUserID != 7 || jobs.listAllCalled {
-		t.Fatalf("assigned company = %d, user = %d, list-all called = %v", jobs.assignedCompanyID, jobs.assignedUserID, jobs.listAllCalled)
-	}
-	body := res.Body.String()
-	for _, forbidden := range []string{"customer_id", "billing_type", "line_items"} {
-		if strings.Contains(body, forbidden) {
-			t.Fatalf("technician response contains %q: %s", forbidden, body)
-		}
-	}
-	if !strings.Contains(body, `"job_type":"Repair"`) {
-		t.Fatalf("assigned job missing: %s", body)
-	}
+	assertAPIError(t, res, http.StatusServiceUnavailable, "unavailable")
+	assertNoCommercialFields(t, res.Body.String())
 }
 
 func TestSubtaskPatchFailsClosedWithoutCanonicalAuthority(t *testing.T) {

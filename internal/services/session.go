@@ -35,27 +35,26 @@ func NewSessionService(db *pgxpool.Pool) *SessionService {
 	return &SessionService{db: db}
 }
 
-// CreateAuthenticated rechecks the password and account under the credential
-// mutex. A login that verified an old password cannot publish after a reset.
+// CreateAuthenticated is hosted browser login only. Mobile issuance requires
+// device pairing. Recheck the password under the credential mutex so a login
+// that verified an old password cannot publish after a reset.
 func (s *SessionService) CreateAuthenticated(ctx context.Context, userID int64, password, kind, device string) (string, error) {
+	if kind != "web" {
+		return "", ErrInvalidCredentials
+	}
 	token, hash, err := newSessionToken()
 	if err != nil {
 		return "", err
 	}
 	err = credentialTransaction(ctx, s.db, func(tx pgx.Tx) error {
 		var stored string
-		var forced bool
-		if err := tx.QueryRow(ctx, `SELECT password_hash,force_password_change FROM users WHERE id=$1 AND is_active FOR UPDATE`, userID).Scan(&stored, &forced); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT password_hash FROM users WHERE id=$1 AND is_active FOR UPDATE`, userID).Scan(&stored); err != nil {
 			return ErrInvalidCredentials
 		}
-		if (kind != "web" && kind != "mobile") || (kind == "mobile" && forced) || bcrypt.CompareHashAndPassword([]byte(stored), []byte(password)) != nil {
+		if bcrypt.CompareHashAndPassword([]byte(stored), []byte(password)) != nil {
 			return ErrInvalidCredentials
 		}
-		lifetime := webSessionLifetime
-		if kind == "mobile" {
-			lifetime = mobileSessionLifetime
-		}
-		_, err := tx.Exec(ctx, `WITH instant AS (SELECT clock_timestamp() AS t) INSERT INTO sessions(token_hash,user_id,kind,created_at,expires_at,last_used_at,device_name) SELECT $1,$2,$3,t,t+$4*interval '1 second',t,nullif($5,'') FROM instant`, hash, userID, kind, int64(lifetime/time.Second), device)
+		_, err := tx.Exec(ctx, `WITH instant AS (SELECT clock_timestamp() AS t) INSERT INTO sessions(token_hash,user_id,kind,created_at,expires_at,last_used_at,device_name) SELECT $1,$2,$3,t,t+$4*interval '1 second',t,nullif($5,'') FROM instant`, hash, userID, kind, int64(webSessionLifetime/time.Second), device)
 		return err
 	})
 	if err != nil {

@@ -51,6 +51,9 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 		}
 	}
 	sort.Strings(files)
+	if err := checkCommentOwnership(ctx, db.Pool); err != nil {
+		return err
+	}
 	var associationReview *AssetAssociationReview
 	for _, f := range files {
 		if f != "076_asset_associations.up.sql" {
@@ -135,7 +138,11 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 			if err := db.Pool.QueryRow(ctx, `SELECT NOT EXISTS(SELECT 1 FROM schema_migrations WHERE name='044_category_status_workflows')`).Scan(&pending); err != nil {
 				return err
 			}
-			if pending {
+			if !pending {
+				if err := checkInstalledVoidSettlement(ctx, db.Pool); err != nil {
+					return err
+				}
+			} else {
 				inventory, err := db.WorkflowPreflight(ctx)
 				if err != nil {
 					return err
@@ -147,6 +154,9 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 				if count > 0 {
 					review, err := loadWorkflowReview(inventory, count)
 					if err != nil {
+						return err
+					}
+					if err := checkReviewedVoidSettlement(ctx, db.Pool, review); err != nil {
 						return err
 					}
 					reviewed = &review
@@ -190,14 +200,27 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 			}
 		}
 		if f == "042_normalized_invoice_settlement.up.sql" {
-			// Maintenance cutover: materialize legacy tenancy before reading settlement data.
+			// Tenancy locks Companies first, then tenant tables (including
+			// Invoices) in stable order through both review and JSON cutover.
 			if err := db.materializeLegacyTenancy(ctx, tx); err != nil {
 				tx.Rollback(ctx)
 				return fmt.Errorf("settlement migration tenancy: %w", err)
 			}
+			if reviewed != nil {
+				if err := checkReviewedVoidSettlement(ctx, tx, *reviewed); err != nil {
+					tx.Rollback(ctx)
+					return err
+				}
+			}
 			if err := db.preflightSettlement(ctx, tx); err != nil {
 				tx.Rollback(ctx)
 				return fmt.Errorf("settlement migration preflight: %w", err)
+			}
+		}
+		if f == "043_estimate_invoice_conversion.up.sql" || f == "058_comment_threads.up.sql" {
+			if err := lockAndCheckCommentOwnership(ctx, tx); err != nil {
+				tx.Rollback(ctx)
+				return err
 			}
 		}
 		if f == "044_category_status_workflows.up.sql" {
@@ -291,7 +314,9 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 		}
 	}
 
-	return nil
+	// Admission must use the installed relationships, not a snapshot taken
+	// before the first migration or a previous ownership checkpoint.
+	return checkCommentOwnership(ctx, db.Pool)
 }
 
 func (db *DB) materializeLegacyTenancy(ctx context.Context, tx pgx.Tx) error {
@@ -327,6 +352,10 @@ func (db *DB) materializeLegacyTenancy(ctx context.Context, tx pgx.Tx) error {
 		}
 	}
 
+	// Recheck after the company-first locks, before 042 fills any nulls.
+	if err := checkCommentOwnership(ctx, tx); err != nil {
+		return err
+	}
 	var companyCount int64
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM companies`).Scan(&companyCount); err != nil {
 		return fmt.Errorf("count companies: %w", err)

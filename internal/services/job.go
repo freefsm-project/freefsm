@@ -356,7 +356,7 @@ func (s *JobService) Create(ctx context.Context, companyID int64, params JobCrea
 	}
 	if tx, ok := ctx.Value(detailsTxKey{}).(pgx.Tx); ok {
 		r, _ := authorization.FromContext(ctx)
-		if err := r.Service.JobInputs(ctx, tx, r.Actor, 0, params.CustomerID, false, map[string]int64{"project": params.ProjectID, "location": params.LocationID, "contact": params.CustomerContactID, "asset": params.AssetID}); err != nil {
+		if err := r.Service.JobInputs(ctx, tx, r.Actor, 0, params.CustomerID, false, map[string]*int64{"project": &params.ProjectID, "location": &params.LocationID, "contact": &params.CustomerContactID, "asset": &params.AssetID}); err != nil {
 			return nil, err
 		}
 		if err := r.Service.JobPlanningFacets(ctx, tx, r.Actor, 0, map[string]bool{
@@ -671,7 +671,7 @@ func (s *JobService) update(ctx context.Context, companyID, id int64, params Job
 		projectID, locationID, contactID, assetID = 0, 0, 0, 0
 	} else if tx, ok := ctx.Value(detailsTxKey{}).(pgx.Tx); ok {
 		r, _ := authorization.FromContext(ctx)
-		if err := r.Service.JobInputs(ctx, tx, r.Actor, id, customerID, false, map[string]int64{"project": projectID, "location": locationID, "contact": contactID, "asset": assetID}); err != nil {
+		if err := r.Service.JobInputs(ctx, tx, r.Actor, id, customerID, false, map[string]*int64{"project": params.ProjectID, "location": params.LocationID, "contact": params.CustomerContactID, "asset": params.AssetID}); err != nil {
 			return nil, err
 		}
 	}
@@ -721,7 +721,9 @@ func (s *JobService) update(ctx context.Context, companyID, id int64, params Job
 	}
 	u := txClient.Job.UpdateOneID(id)
 
-	if params.CustomerID != nil {
+	// The Contact mirror fires on UPDATE OF either column, even for equal
+	// values. Rewriting a retained scalar can recreate a missing membership.
+	if customerChanged {
 		u.SetCustomerID(*params.CustomerID)
 	}
 	if params.JobType != nil {
@@ -760,7 +762,7 @@ func (s *JobService) update(ctx context.Context, companyID, id int64, params Job
 			u.ClearLocationID()
 		}
 	}
-	if params.CustomerContactID != nil {
+	if contactChanged {
 		if *params.CustomerContactID > 0 {
 			u.SetCustomerContactID(*params.CustomerContactID)
 		} else {

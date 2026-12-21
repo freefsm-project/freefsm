@@ -9,6 +9,7 @@ templ JobContacts(id int64, choices []authorization.JobContactChoice) {
 		<p>Select the Contacts needed for this Job. Customer primary records are not linked automatically.</p>
 		<form method="post" hx-boost="false" hx-history="false" action={ templ.URL(fmt.Sprintf("/jobs/%d/contacts",id)) }>
 			<input type="hidden" name="csrf_token" value={ csrfToken(ctx) }/>
+			<input type="hidden" name="contact_review" value={ authorization.JobContactReview(choices) }/>
 			for _, c := range choices {
 				<label><input type="checkbox" name="contact_ids" value={ fmt.Sprint(c.ID) } checked?={ c.Selected }/> { c.Name }
 					if c.Archived {
@@ -16,7 +17,11 @@ templ JobContacts(id int64, choices []authorization.JobContactChoice) {
 					}
 				</label>
 			}
-			<button type="submit">Save Contacts</button>
+			if choices != nil {
+				<button type="submit">Save Contacts</button>
+			} else {
+				<p>Contact View is required to edit Contacts.</p>
+			}
 			<a href={ templ.URL(fmt.Sprintf("/jobs/%d",id)) }>Back to Job</a>
 		</form>
 	}

@@ -55,27 +55,22 @@ type jobAssigneeDTO struct {
 func (h *handler) listJobs(w http.ResponseWriter, r *http.Request) {
 	actor := actorFromContext(r.Context())
 	var jobs []*ent.Job
-	var err error
-	if req, ok := authorization.FromContext(r.Context()); ok {
-		p, e := req.Service.Principal(r.Context(), req.Actor)
-		if e != nil {
-			jobExecutionAPIError(w, e)
-			return
-		}
-		if p.Allows("job.view", authorization.All) {
-			jobs, err = h.deps.Jobs.ListAllForCompany(r.Context(), *actor.CompanyID)
-		} else if p.Allows("job.view", authorization.Assigned) {
-			jobs, err = h.deps.Jobs.ListAssignedAllForCompany(r.Context(), *actor.CompanyID, actor.ID)
-		} else {
-			writeError(w, 403, "forbidden", "Job View required")
-			return
-		}
-	} else if isOffice(actor.Role) {
+	req, ok := authorization.FromContext(r.Context())
+	if !ok {
+		writeError(w, 503, "unavailable", "authorization unavailable")
+		return
+	}
+	p, err := req.Service.Principal(r.Context(), req.Actor)
+	if err != nil {
+		jobExecutionAPIError(w, err)
+		return
+	}
+	if p.Allows("job.view", authorization.All) {
 		jobs, err = h.deps.Jobs.ListAllForCompany(r.Context(), *actor.CompanyID)
-	} else if isTech(actor.Role) {
+	} else if p.Allows("job.view", authorization.Assigned) {
 		jobs, err = h.deps.Jobs.ListAssignedAllForCompany(r.Context(), *actor.CompanyID, actor.ID)
 	} else {
-		writeError(w, http.StatusForbidden, "forbidden", "role cannot access jobs")
+		writeError(w, 403, "forbidden", "Job View required")
 		return
 	}
 	if err != nil {
@@ -89,18 +84,16 @@ func (h *handler) listJobs(w http.ResponseWriter, r *http.Request) {
 	}
 	result := make([]jobDTO, 0, len(jobs))
 	for _, job := range jobs {
-		if req, ok := authorization.FromContext(r.Context()); ok {
-			if err := req.Service.ParentAccess(r.Context(), req.Actor, "job", job.ID, ""); err != nil {
-				if errors.Is(err, authorization.ErrNotFound) || errors.Is(err, authorization.ErrForbidden) {
-					continue
-				}
-				jobExecutionAPIError(w, err)
-				return
+		if err := req.Service.ParentAccess(r.Context(), req.Actor, "job", job.ID, ""); err != nil {
+			if errors.Is(err, authorization.ErrNotFound) || errors.Is(err, authorization.ErrForbidden) {
+				continue
 			}
+			jobExecutionAPIError(w, err)
+			return
 		}
-		dto, err := h.visibleJobDTO(r, job, statuses, actor.Role)
+		dto, err := h.visibleJobDTO(r, job, statuses)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "could not load Job assignees")
+			jobExecutionAPIError(w, err)
 			return
 		}
 		result = append(result, dto)
@@ -118,9 +111,9 @@ func (h *handler) getJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not load job statuses")
 		return
 	}
-	dto, err := h.visibleJobDTO(r, job, statuses, actor.Role)
+	dto, err := h.visibleJobDTO(r, job, statuses)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "could not load Job assignees")
+		jobExecutionAPIError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, dto)
@@ -214,35 +207,18 @@ func (h *handler) authorizedJob(w http.ResponseWriter, r *http.Request) (*ent.Jo
 		return nil, nil, false
 	}
 	actor := actorFromContext(r.Context())
-	if req, ok := authorization.FromContext(r.Context()); ok {
-		if err := req.Service.ParentAccess(r.Context(), req.Actor, "job", id, ""); err != nil {
-			jobExecutionAPIError(w, err)
-			return nil, nil, false
-		}
-		job, err := h.deps.Jobs.GetByIDForCompany(r.Context(), *actor.CompanyID, id)
-		if err != nil {
-			writeError(w, 404, "not_found", "Job not found")
-			return nil, nil, false
-		}
-		return job, actor, true
-	}
-	job, err := h.deps.Jobs.GetByIDForCompany(r.Context(), *actor.CompanyID, id)
-	if err != nil || job == nil || job.DeletedAt != nil {
-		writeError(w, http.StatusNotFound, "job_not_found", "job not found")
+	req, ok := authorization.FromContext(r.Context())
+	if !ok {
+		writeError(w, 503, "unavailable", "authorization unavailable")
 		return nil, nil, false
 	}
-	if request, ok := authorization.FromContext(r.Context()); ok {
-		if request.Service.ParentAccess(r.Context(), request.Actor, "job", id, "") != nil {
-			writeError(w, 404, "job_not_found", "job not found")
-			return nil, nil, false
-		}
-		return job, actor, true
+	if err := req.Service.ParentAccess(r.Context(), req.Actor, "job", id, ""); err != nil {
+		jobExecutionAPIError(w, err)
+		return nil, nil, false
 	}
-	if isOffice(actor.Role) {
-		return job, actor, true
-	}
-	if !isTech(actor.Role) || !h.deps.Policy.IsUserAssignedToJob(r.Context(), id, actor.ID) {
-		writeError(w, http.StatusForbidden, "forbidden", "job is not assigned to this user")
+	job, err := h.deps.Jobs.GetByIDForCompany(r.Context(), *actor.CompanyID, id)
+	if err != nil || job == nil {
+		writeError(w, 404, "not_found", "Job not found")
 		return nil, nil, false
 	}
 	return job, actor, true
@@ -260,25 +236,21 @@ func (h *handler) jobStatuses(r *http.Request, companyID int64) (map[int64]statu
 	return result, nil
 }
 
-func (h *handler) requireOpenJob(w http.ResponseWriter, r *http.Request, job *ent.Job, companyID int64) bool {
-	if job.StatusID == nil {
-		return true
+func (h *handler) visibleJobDTO(r *http.Request, job *ent.Job, statuses map[int64]statusDTO) (jobDTO, error) {
+	ctx := r.Context()
+	request, ok := authorization.FromContext(ctx)
+	if !ok {
+		return jobDTO{}, authorization.ErrForbidden
 	}
-	statuses, err := h.jobStatuses(r, companyID)
+	svc, actor := request.Service, request.Actor
+	targets, err := svc.FieldJobTargets(ctx, actor, job.ID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "could not load job status")
-		return false
+		return jobDTO{}, err
 	}
-	if status, ok := statuses[*job.StatusID]; ok && statusflow.IsClosed(status.Category) {
-		writeError(w, http.StatusConflict, "job_closed", "closed jobs cannot be modified")
-		return false
-	}
-	return true
-}
-
-func (h *handler) visibleJobDTO(r *http.Request, job *ent.Job, statuses map[int64]statusDTO, role string) (jobDTO, error) {
-	dto := makeJobDTO(job, statuses, role)
-	assignments, err := h.deps.Jobs.Assignments(r.Context(), job.ID)
+	dto := makeJobDTO(job, statuses)
+	dto.Subtasks, dto.SubtasksReviewRequired = targets.Subtasks, targets.SubtasksReviewRequired
+	dto.AssetID, dto.CustomerContactID = targets.AssetID, targets.ContactID
+	assignments, err := h.deps.Jobs.Assignments(ctx, job.ID)
 	if err != nil {
 		return jobDTO{}, err
 	}
@@ -288,7 +260,7 @@ func (h *handler) visibleJobDTO(r *http.Request, job *ent.Job, statuses map[int6
 	}
 	// Captured pricing is a separate parent-bounded facet. Neither the legacy
 	// actor discriminator nor catalog access supplies this authority.
-	if request, ok := authorization.FromContext(r.Context()); ok && request.Service.ParentFacet(r.Context(), request.Actor, "job", job.ID, "pricing.view") == nil {
+	if svc.ParentFacet(ctx, actor, "job", job.ID, "pricing.view") == nil {
 		dto.BillingType = &job.BillingType
 		lines, err := publicJobPricing(job.ID, job.LineItems)
 		if err != nil {
@@ -296,51 +268,33 @@ func (h *handler) visibleJobDTO(r *http.Request, job *ent.Job, statuses map[int6
 		}
 		dto.LineItems = &lines
 	}
-	if request, ok := authorization.FromContext(r.Context()); ok && dto.CustomerID != nil {
-		if request.Service.CustomerAccess(r.Context(), request.Actor, job.CustomerID, "customer.view") != nil {
-			if _, err := request.Service.JobCustomer(r.Context(), request.Actor, job.ID); err != nil {
-				dto.CustomerID = nil
-			}
+	// Customer context is bounded by the current assignment and Job.
+	if svc.CustomerAccess(ctx, actor, job.CustomerID, "customer.view") == nil {
+		dto.CustomerID = &job.CustomerID
+	} else if c, err := svc.JobCustomer(ctx, actor, job.ID); err == nil && c.ID == job.CustomerID {
+		dto.CustomerID = &job.CustomerID
+	}
+	if job.ProjectID != nil && svc.ParentAccess(ctx, actor, "project", *job.ProjectID, "") == nil {
+		dto.ProjectID = job.ProjectID
+	}
+	if job.LocationID != nil {
+		if _, err := svc.CustomerChild(ctx, actor, job.CustomerID, *job.LocationID, "location"); err == nil {
+			dto.LocationID = job.LocationID
 		}
 	}
 	return dto, nil
 }
 
-func makeJobDTO(job *ent.Job, statuses map[int64]statusDTO, role string) jobDTO {
-	dto := jobDTO{ID: job.ID, JobType: job.JobType, Subtitle: job.Subtitle, StartTime: job.StartTime, EndTime: job.EndTime, ArrivalWindowStart: job.ArrivalWindowStart, ArrivalWindowEnd: job.ArrivalWindowEnd, Notes: job.Notes, TechNotes: job.TechNotes, Visits: []services.JobVisit{}, Assignments: []jobAssigneeDTO{}, Subtasks: services.ParseSubtasks(job.Subtasks)}
+func makeJobDTO(job *ent.Job, statuses map[int64]statusDTO) jobDTO {
+	dto := jobDTO{ID: job.ID, JobType: job.JobType, Subtitle: job.Subtitle, StartTime: job.StartTime, EndTime: job.EndTime, ArrivalWindowStart: job.ArrivalWindowStart, ArrivalWindowEnd: job.ArrivalWindowEnd, Notes: job.Notes, TechNotes: job.TechNotes, Visits: []services.JobVisit{}}
 	if job.DueDate != nil {
 		date := job.DueDate.Format("2006-01-02")
 		dto.DueDate = &date
-	}
-	for _, a := range services.ParseAssignments(job.Assignments) {
-		dto.Assignments = append(dto.Assignments, jobAssigneeDTO{UserID: a.UserID, Name: a.Name})
-	}
-	if dto.Visits == nil {
-		dto.Visits = []services.JobVisit{}
-	}
-	if dto.Subtasks == nil {
-		dto.Subtasks = []services.JobSubtask{}
-	}
-	// Legacy positional rows are evidence awaiting review, not field targets.
-	// The dedicated checklist endpoint exposes the explicit review disposition.
-	for _, task := range dto.Subtasks {
-		if task.ID == "" || task.CompletionRevision == "" {
-			dto.Subtasks = []services.JobSubtask{}
-			dto.SubtasksReviewRequired = true
-			break
-		}
 	}
 	if job.StatusID != nil {
 		if status, ok := statuses[*job.StatusID]; ok {
 			dto.Status = &status
 		}
-	}
-	if isOffice(role) {
-		dto.CustomerID = &job.CustomerID
-		dto.ProjectID = job.ProjectID
-		dto.LocationID = job.LocationID
-		dto.CustomerContactID = job.CustomerContactID
-		dto.AssetID = job.AssetID
 	}
 	return dto
 }
@@ -363,6 +317,3 @@ func writeStatusFlowError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "could not update job status")
 	}
 }
-
-func isOffice(role string) bool { return role == "admin" || role == "dispatcher" }
-func isTech(role string) bool   { return role == "tech" || role == "technician" }

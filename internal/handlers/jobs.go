@@ -49,17 +49,13 @@ type JobHandler struct {
 	statusflow       *statusflow.Service
 	createJob        func(context.Context, int64, services.JobCreateParams) (*ent.Job, error)
 	updateJob        func(context.Context, int64, int64, services.JobUpdateParams) (*ent.Job, error)
-	createNext       func(context.Context, int64, int64, time.Time) (*ent.Job, error)
-	canUpdateJob     func(context.Context, int64, string, int64) bool
 	getJobForCompany func(context.Context, int64, int64) (*ent.Job, error)
 	newJobFormData   func(context.Context, int64, int64) templates.JobFormPageData
 	editJobFormData  func(context.Context, int64, *ent.Job) (templates.JobFormPageData, error)
 }
 
 func NewJobHandler(svc *services.JobService, custSvc *services.CustomerService, statusSvc *services.StatusService, projectSvc *services.ProjectService, locSvc *services.LocationService, contactSvc *services.CustomerContactService, tagSvc *services.TagService, tagLinkSvc *services.TagLinkService, defSvc *services.CustomFieldDefinitionService, assetSvc *services.AssetService, assetTypeSvc *services.AssetTypeService, assetStatSvc *services.AssetStatusService, fileSvc *services.FileService, activitySvc *services.ActivityService, userSvc *services.UserService, policySvc *services.PolicyService, timeEntrySvc *services.TimeEntryService) *JobHandler {
-	h := &JobHandler{svc: svc, custSvc: custSvc, statusSvc: statusSvc, projectSvc: projectSvc, locSvc: locSvc, contactSvc: contactSvc, tagSvc: tagSvc, tagLinkSvc: tagLinkSvc, defSvc: defSvc, assetSvc: assetSvc, assetTypeSvc: assetTypeSvc, assetStatSvc: assetStatSvc, fileSvc: fileSvc, activitySvc: activitySvc, userSvc: userSvc, policySvc: policySvc, timeEntrySvc: timeEntrySvc, createJob: svc.Create, updateJob: svc.Update, createNext: svc.CreateNextOccurrence, getJobForCompany: svc.GetByIDForCompany, canUpdateJob: func(ctx context.Context, userID int64, role string, jobID int64) bool {
-		return policySvc.CanAccessObject(ctx, userID, role, objectref.New(objectref.TypeJob, jobID), policyUpdate)
-	}}
+	h := &JobHandler{svc: svc, custSvc: custSvc, statusSvc: statusSvc, projectSvc: projectSvc, locSvc: locSvc, contactSvc: contactSvc, tagSvc: tagSvc, tagLinkSvc: tagLinkSvc, defSvc: defSvc, assetSvc: assetSvc, assetTypeSvc: assetTypeSvc, assetStatSvc: assetStatSvc, fileSvc: fileSvc, activitySvc: activitySvc, userSvc: userSvc, policySvc: policySvc, timeEntrySvc: timeEntrySvc, createJob: svc.Create, updateJob: svc.Update, getJobForCompany: svc.GetByIDForCompany}
 	h.newJobFormData = h.newJobForm
 	h.editJobFormData = func(ctx context.Context, companyID int64, job *ent.Job) (templates.JobFormPageData, error) {
 		return h.formDataFromJob(ctx, companyID, job, h.statusesForSelect(ctx))
@@ -164,7 +160,6 @@ func (h *JobHandler) Show(w http.ResponseWriter, r *http.Request) {
 		p, err := req.Service.Principal(r.Context(), req.Actor)
 		return err == nil && p.Allows(kind+".view", authorization.All)
 	}
-	d.NextOccurrenceStart = time.Now().In(middleware.CompanyLocation(r.Context())).Format("2006-01-02T15:04")
 	if j.CustomerID > 0 {
 		customer, _ := h.custSvc.GetByID(r.Context(), j.CustomerID)
 		if customer != nil {
@@ -546,81 +541,6 @@ func (h *JobHandler) Create(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/jobs?flash=Job+created", http.StatusSeeOther)
 }
 
-func (h *JobHandler) CreateNextOccurrence(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		http.Error(w, "invalid id", http.StatusBadRequest)
-		return
-	}
-	u, ok := middleware.UserFromContext(r.Context())
-	if !ok || u == nil || u.CompanyID <= 0 {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return
-	}
-	canUpdateJob := h.canUpdateJob
-	if canUpdateJob == nil {
-		canUpdateJob = func(ctx context.Context, userID int64, role string, jobID int64) bool {
-			return h.policySvc.CanAccessObject(ctx, userID, role, objectref.New(objectref.TypeJob, jobID), policyUpdate)
-		}
-	}
-	if !canUpdateJob(r.Context(), u.ID, u.Role, id) {
-		http.Error(w, "Forbidden", http.StatusForbidden)
-		return
-	}
-	loc := middleware.CompanyLocation(r.Context())
-	now := time.Now().In(loc)
-	nextStart := time.Date(now.Year(), now.Month(), now.Day(), 8, 0, 0, 0, loc)
-	createNext := h.createNext
-	if createNext == nil {
-		createNext = h.svc.CreateNextOccurrence
-	}
-	result, err := createNext(r.Context(), u.CompanyID, id, nextStart)
-	if err != nil {
-		if handleJobStatusConfigurationError(w, r, "create_next_occurrence", 0, u.CompanyID, err) {
-			return
-		}
-		if handleInvalidJobInput(w, r, "create_next_occurrence", err) {
-			return
-		}
-		internalServerError(w, r, "create next occurrence", err)
-		return
-	}
-	if h.activitySvc != nil {
-		h.activitySvc.Record(r.Context(), u.CompanyID, u.ID, "created_next_occurrence", objectref.New(objectref.TypeJob, result.ID), map[string]interface{}{
-			"entity_name":   result.JobType,
-			"actor_name":    u.Name,
-			"source_job_id": id,
-		})
-	}
-	http.Redirect(w, r, fmt.Sprintf("/jobs/%d/edit?pending_next_occurrence=1&flash=Next+occurrence+created", result.ID), http.StatusSeeOther)
-}
-
-func (h *JobHandler) CancelNextOccurrence(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
-	if err != nil {
-		http.Error(w, "invalid id", http.StatusBadRequest)
-		return
-	}
-	u, ok := middleware.UserFromContext(r.Context())
-	if !ok || u == nil {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return
-	}
-	if !h.policySvc.CanAccessObject(r.Context(), u.ID, u.Role, objectref.New(objectref.TypeJob, id), policyUpdate) {
-		http.Error(w, "Forbidden", http.StatusForbidden)
-		return
-	}
-	if err := h.svc.Delete(r.Context(), id); err != nil {
-		if errors.Is(err, authorization.ErrForbidden) {
-			authorizationError(w, r, err)
-			return
-		}
-		internalServerError(w, r, "cancel next occurrence", err)
-		return
-	}
-	http.Redirect(w, r, "/jobs?flash=Next+occurrence+cancelled", http.StatusSeeOther)
-}
-
 func (h *JobHandler) Update(w http.ResponseWriter, r *http.Request) {
 	u, ok := middleware.UserFromContext(r.Context())
 	if !ok || u == nil || u.CompanyID <= 0 {
@@ -654,7 +574,6 @@ func (h *JobHandler) Update(w http.ResponseWriter, r *http.Request) {
 			internalServerError(w, r, "build job edit form", err)
 			return
 		}
-		fd.PendingNextOccurrence = r.URL.Query().Get("pending_next_occurrence") == "1"
 		templates.JobForm(fd).Render(r.Context(), w)
 		return
 	}
@@ -960,11 +879,23 @@ func (h *JobHandler) formDataFromJob(ctx context.Context, companyID int64, j *en
 	if err != nil {
 		return templates.JobFormPageData{}, fmt.Errorf("list existing assignment users: %w", err)
 	}
-	var retainedProjectID int64
-	if j.ProjectID != nil {
-		if p, err := h.projectSvc.GetByID(ctx, *j.ProjectID); err == nil && p.DeletedAt != nil {
-			retainedProjectID = p.ID
+	// The single-select editor may show only an active, canonical member.
+	// Omit the control's value for archived or scalar-only evidence.
+	retainContact := d.ContactID != 0
+	if request, ok := authorization.FromContext(ctx); ok && retainContact {
+		links, err := request.Service.LinkedJobContacts(ctx, request.Actor, j.ID)
+		if err != nil {
+			return templates.JobFormPageData{}, err
 		}
+		for _, link := range links {
+			if link.ID == d.ContactID && !link.Archived {
+				retainContact = false
+				break
+			}
+		}
+	}
+	if retainContact {
+		d.ContactID = 0
 	}
 	var pricing *templates.LineItemEditorData
 	if request, ok := authorization.FromContext(ctx); ok && request.Service.ParentFacet(ctx, request.Actor, "job", j.ID, "pricing.view") == nil {
@@ -984,7 +915,7 @@ func (h *JobHandler) formDataFromJob(ctx context.Context, companyID int64, j *en
 	}
 	return filterJobFormChoices(ctx, templates.JobFormPageData{
 		Pricing:           pricing,
-		RetainedProjectID: retainedProjectID,
+		RetainContact:     retainContact,
 		Job:               &d,
 		AssetCustomFields: h.relatedCreationFields(ctx, "asset"), ProjectCustomFields: h.relatedCreationFields(ctx, "project"),
 		Customers:               customerOptions(customers),

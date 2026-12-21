@@ -12,9 +12,9 @@ import (
 	"github.com/freefsm-project/freefsm/internal/statusflow"
 )
 
-func TestJobDetailUsesCompanyStatusSeamAndRedactsTechnicianCommercialFields(t *testing.T) {
+func TestJobDetailRequiresCanonicalAuthorityEvenForLegacyOfficeRole(t *testing.T) {
 	companyID, statusID := int64(12), int64(3)
-	users := &fakeUsers{byID: &ent.User{ID: 7, CompanyID: &companyID, Role: "tech", IsActive: true}}
+	users := &fakeUsers{byID: &ent.User{ID: 7, CompanyID: &companyID, Role: "dispatcher", IsActive: true}}
 	jobs := &fakeJobs{byID: &ent.Job{ID: 4, CompanyID: &companyID, CustomerID: 44, StatusID: &statusID, JobType: "Repair", BillingType: "hourly", LineItems: `[{"description":"Secret","quantity":1,"unit_price":100}]`}}
 	statuses := &fakeStatuses{items: []*ent.Status{{ID: statusID, Name: "Working", CategoryKey: string(statusflow.JobInProgress)}}}
 	deps := testDependencies(users, jobs)
@@ -23,17 +23,8 @@ func TestJobDetailUsesCompanyStatusSeamAndRedactsTechnicianCommercialFields(t *t
 
 	res := performAuthorized(New(deps), http.MethodGet, "/jobs/4", nil)
 
-	if res.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", res.Code, res.Body.String())
-	}
-	if jobs.gotCompanyID != companyID || jobs.gotID != 4 || statuses.companyID != companyID || statuses.objectType != "job" {
-		t.Fatalf("job lookup = (%d, %d), status lookup = (%d, %q)", jobs.gotCompanyID, jobs.gotID, statuses.companyID, statuses.objectType)
-	}
-	body := res.Body.String()
-	if !strings.Contains(body, `"category":"job:in_progress"`) {
-		t.Fatalf("status detail missing: %s", body)
-	}
-	assertNoCommercialFields(t, body)
+	assertAPIError(t, res, http.StatusServiceUnavailable, "unavailable")
+	assertNoCommercialFields(t, res.Body.String())
 }
 
 func TestStatusTransitionCannotBypassDurableAuthorizationBoundary(t *testing.T) {
@@ -69,7 +60,7 @@ func TestUnassignedTechnicianCannotAccessOrMutateJob(t *testing.T) {
 		{http.MethodGet, "/jobs/4"},
 	} {
 		res := performAuthorized(api, request.method, request.path, []byte(`{}`))
-		assertAPIError(t, res, http.StatusForbidden, "forbidden")
+		assertAPIError(t, res, http.StatusServiceUnavailable, "unavailable")
 	}
 	assertAPIError(t, performAuthorized(api, http.MethodPost, "/jobs/4/clock-in", []byte(`{}`)), http.StatusServiceUnavailable, "retryable_failure")
 	assertAPIError(t, performAuthorized(api, http.MethodPatch, "/jobs/4/subtasks/0", []byte(`{"completed":true}`)), http.StatusServiceUnavailable, "unavailable")
@@ -163,14 +154,11 @@ func TestTransactionMutationErrorsKeepStructuredAPIMappings(t *testing.T) {
 	jobs := &fakeJobs{byID: &ent.Job{ID: 4, CompanyID: &companyID, Subtasks: `[{"title":"Inspect","completed":false}]`}}
 
 	for _, test := range []struct {
-		name       string
-		err        error
-		wantStatus int
-		wantCode   string
+		name string
+		err  error
 	}{
-		{name: "forbidden", err: services.ErrMutationForbidden, wantStatus: http.StatusForbidden, wantCode: "forbidden"},
-		{name: "closed", err: services.ErrMutationJobClosed, wantStatus: http.StatusConflict, wantCode: "job_closed"},
-		{name: "not found", err: services.ErrMutationJobNotFound, wantStatus: http.StatusNotFound, wantCode: "job_not_found"},
+		{name: "forbidden", err: services.ErrMutationForbidden},
+		{name: "not found", err: services.ErrMutationJobNotFound},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			mutations := &fakeMutations{clockInErr: test.err, subtaskErr: test.err}
@@ -185,7 +173,7 @@ func TestTransactionMutationErrorsKeepStructuredAPIMappings(t *testing.T) {
 	}
 }
 
-func TestClosedJobStatusRequiresDurableBoundaryAndSubtasksRequireCanonicalAuthority(t *testing.T) {
+func TestFinishedJobStatusAndSubtasksRequireCanonicalAuthority(t *testing.T) {
 	for _, role := range []string{"tech", "technician"} {
 		t.Run(role, func(t *testing.T) {
 			companyID, statusID := int64(12), int64(3)

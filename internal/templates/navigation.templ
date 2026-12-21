@@ -35,7 +35,7 @@ templ CollectionActions(typ string, id int64, label string) {
 	if navigationRecordPermission(ctx, typ, id, "edit") {
 		<a href={ templ.URL(fmt.Sprintf("/%ss/%d/edit", typ, id)) } role="button" class="outline small" aria-label={ "Edit " + label }>Edit</a>
 	}
-	if navigationRecordPermission(ctx, typ, id, "archive") && canManageOperational(ctx) {
+	if navigationRecordPermission(ctx, typ, id, "archive") {
 		<form action={ templ.URL(fmt.Sprintf("/%ss/%d/delete", typ, id)) } method="post" hx-confirm={ "Archive " + label + "? This removes it from active work." }>
 			<input type="hidden" name="csrf_token" value={ csrfToken(ctx) }/>
 			<button class="outline contrast small" aria-label={ "Archive " + label }>Archive</button>
