@@ -98,6 +98,10 @@ repository migration tree, not a claim of a published historical binary.
   ledger and Comment rows on refusal, exercises read-only source inspection,
   races an uncommitted writer at 042, 043 and 058, and rechecks retained
   documents on rerun.
+  `TestCommentOwnershipRefusalAcrossRestarts` in `cmd/freefsm` repeats
+  `-migrate` and startup on one pre-125 installation with a cross-company
+  Comment author. It checks redacted refusal, closed admission, no export
+  worker updates and unchanged Comment, parent, installed facts and ledger.
   See `handlers/comments_v1_integration_test.go`
   and `file_publication_integration_test.go` for browser, denial and races.
 * `database/asset_identity_migration_test.go` and
