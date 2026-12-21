@@ -150,6 +150,19 @@ document values and complete receipts across migration and rerun. The fixture
 supplies these facts before migration. It establishes no pairing or missing
 history for an installed source. The earlier pass does not verify this extension.
 
+### Local Payment and Delivery parity case (#109)
+
+[`TestHistoricalPaymentAndDeliveryMigrationModes`](../../cmd/freefsm/historical_payment_installation_test.go)
+builds the v0.7.0 (`4d0a97ee`) initializer and services offline from Git and
+cached Go dependencies. On a synthetic $100 Invoice, `RecordPayment` applies
+$25 and `Queue` records a Delivery with synthetic PDF bytes. No transport is
+configured. The unknown legacy sender must remain NULL, excluding dispatch.
+Independent dump copies exercise `-migrate` twice and ordinary startup twice.
+Each pass compares source settlement, receipt, Activity, outbox, event and
+selected Invoice/settings facts and checks migration history. This case
+excludes conversion, real PDF rendering, authenticated access, SMTP and native
+qualification. The test description records scope only.
+
 ## Next preservation checks
 
 * Exercise the same history through a prior product build. Include nonzero
