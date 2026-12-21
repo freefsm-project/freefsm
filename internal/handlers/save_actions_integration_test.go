@@ -415,7 +415,10 @@ func TestGuardedSaveLostCompletionNeverRedispatchesAfterRestartHTTP(t *testing.T
 	pool, client, router, sessions, _, admin := permissionHTTPFixture(t)
 	ctx := context.Background()
 	cookie := sessionCookie(t, ctx, sessions, admin)
-	if _, err := pool.Exec(ctx, `CREATE FUNCTION interrupt_online_completion() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.completed_at IS NOT NULL THEN RAISE EXCEPTION 'simulated process interruption before completion'; END IF; RETURN NEW; END $$; CREATE TRIGGER interrupt_online_completion BEFORE UPDATE ON online_save_actions FOR EACH ROW EXECUTE FUNCTION interrupt_online_completion()`); err != nil {
+	// An inherited reset now confirms its no-change outcome in the domain
+	// transaction. Lose both that confirmation and the HTTP completion to
+	// exercise an admission with genuinely unknown outcome after restart.
+	if _, err := pool.Exec(ctx, `CREATE FUNCTION interrupt_online_completion() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'simulated process interruption before completion'; END $$; CREATE TRIGGER interrupt_online_completion BEFORE UPDATE ON online_save_actions FOR EACH ROW EXECUTE FUNCTION interrupt_online_completion()`); err != nil {
 		t.Fatal(err)
 	}
 	id := newOperationKey()
@@ -428,7 +431,7 @@ func TestGuardedSaveLostCompletionNeverRedispatchesAfterRestartHTTP(t *testing.T
 		router.ServeHTTP(w, r)
 		return w
 	}
-	if w := post(); w.Code != 303 || w.Header().Get("X-FreeFSM-Disposition") != "unknown" {
+	if w := post(); w.Code != 500 || w.Header().Get("X-FreeFSM-Disposition") != "unknown" {
 		t.Fatalf("interrupted completion: %d %v", w.Code, w.Header())
 	}
 	if _, err := pool.Exec(ctx, `DROP TRIGGER interrupt_online_completion ON online_save_actions`); err != nil {

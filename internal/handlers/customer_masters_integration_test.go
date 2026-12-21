@@ -311,38 +311,82 @@ func TestCustomerReceivablesAgingAndIndependentVisibilityHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.JobAssignment.Create().SetUserID(u.ID).SetJobID(job.ID).SaveX(ctx)
-	today := time.Now().UTC().Truncate(24 * time.Hour)
-	for i, days := range []int{0, 1, 31, 61, 91, -1} {
-		b := client.Invoice.Create().SetInvoiceDate(today).SetCompanyID(company).SetCustomerID(c.ID).SetJobID(job.ID).SetTitle(fmt.Sprintf("Bucket %d", i)).SetStatusID(issued).SetLineItems(fmt.Sprintf(`[{"title":"Work","quantity":1,"unit_price":%d}]`, i+1))
-		b.SetDueDate(time.Time{})
-		if days >= 0 {
-			b.SetDueDate(today.AddDate(0, 0, -days))
-		}
-		b.SetInvoiceNumber(int64(i + 1)).SaveX(ctx)
-	}
-	for i, status := range []int64{draft, void} {
-		client.Invoice.Create().SetDueDate(today).SetInvoiceNumber(int64(7 + i)).SetInvoiceDate(today).SetCompanyID(company).SetCustomerID(c.ID).SetJobID(job.ID).SetTitle("Excluded workflow").SetStatusID(status).SetLineItems(`[{"title":"Excluded","quantity":1,"unit_price":1000}]`).SaveX(ctx)
-	}
-	hidden := client.Invoice.Create().SetDueDate(today).SetInvoiceNumber(9).SetInvoiceDate(today).SetCompanyID(company).SetCustomerID(c.ID).SetTitle("HIDDEN RECEIVABLE").SetStatusID(issued).SetLineItems(`[{"title":"Hidden","quantity":1,"unit_price":9999}]`).SaveX(ctx)
-	cookie := sessionCookie(t, ctx, sessions, u.ID)
-	body := requestBody(t, router, cookie, "GET", fmt.Sprintf("/customers/%d", c.ID), 200)
-	assertContains(t, body, "$21.00")
-	assertNotContains(t, body, "HIDDEN RECEIVABLE")
-	assertNotContains(t, body, "$9999.00")
-	for _, label := range []string{"Current", "1–30", "31–60", "61–90", "91+", "No Due Date"} {
-		assertContains(t, body, label)
-	}
-	assertNotContains(t, body, "Customer Credit")
-	_, err = settlement.New(pool).RecordPayment(ctx, settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: "aging-credit"}, InvoiceID: hidden.ID, AmountCents: 1000000, Method: settlement.Cash, ReceivedDate: settlement.Date(today.Format("2006-01-02"))})
+	loc, err := time.LoadLocation("America/Los_Angeles")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err = pool.Exec(ctx, `UPDATE company_settings SET timezone=$1`, loc.String()); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().In(loc)
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	pay := func(id, amount int64, key string) {
+		t.Helper()
+		_, err := settlement.New(pool).RecordPayment(ctx, settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}, settlement.RecordPaymentRequest{
+			Operation: settlement.Operation{Key: key}, InvoiceID: id, AmountCents: amount,
+			Method: settlement.Cash, ReceivedDate: settlement.Date(today.Format(time.DateOnly)),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const noDueDate = -2
+	for i, days := range []int{-1, 0, 1, 30, 31, 60, 61, 90, 91, noDueDate} {
+		b := client.Invoice.Create().SetInvoiceDate(today).SetCompanyID(company).SetCustomerID(c.ID).SetJobID(job.ID).SetTitle(fmt.Sprintf("Bucket %d", i)).SetStatusID(issued).SetLineItems(fmt.Sprintf(`[{"title":"Work","quantity":1,"unit_price":%d}]`, i+1))
+		b.SetDueDate(time.Time{})
+		if days != noDueDate {
+			b.SetDueDate(today.AddDate(0, 0, -days))
+		}
+		inv := b.SetInvoiceNumber(int64(i + 1)).SaveX(ctx)
+		if days == 0 {
+			pay(inv.ID, 75, "aging-partial")
+		}
+	}
+	for i, excluded := range []string{"draft", "void", "archived", "conversion hidden", "settled"} {
+		b := client.Invoice.Create().SetDueDate(today).SetInvoiceNumber(int64(11 + i)).SetInvoiceDate(today).SetCompanyID(company).SetCustomerID(c.ID).SetJobID(job.ID).SetTitle("Excluded " + excluded).SetStatusID(issued).SetLineItems(`[{"title":"Excluded","quantity":1,"unit_price":1000}]`)
+		switch excluded {
+		case "draft":
+			b.SetStatusID(draft)
+		case "void":
+			b.SetStatusID(void)
+		case "archived":
+			b.SetDeletedAt(now)
+		case "conversion hidden":
+			b.SetConversionHiddenAt(now)
+		}
+		inv := b.SaveX(ctx)
+		if excluded == "settled" {
+			pay(inv.ID, 100000, "aging-settled")
+		}
+	}
+	hidden := client.Invoice.Create().SetDueDate(today).SetInvoiceNumber(16).SetInvoiceDate(today).SetCompanyID(company).SetCustomerID(c.ID).SetTitle("HIDDEN RECEIVABLE").SetStatusID(issued).SetLineItems(`[{"title":"Hidden","quantity":1,"unit_price":9999}]`).SaveX(ctx)
+	cookie := sessionCookie(t, ctx, sessions, u.ID)
+	body := requestBody(t, router, cookie, "GET", fmt.Sprintf("/customers/%d", c.ID), 200)
+	assertGraph := func(body string) {
+		t.Helper()
+		assertContains(t, body, `Outstanding: <strong>$54.25</strong> across 10 Invoices`)
+		for _, bucket := range []struct {
+			label        string
+			cents, count int
+		}{
+			{"Current", 225, 2}, {"1–30", 700, 2}, {"31–60", 1100, 2},
+			{"61–90", 1500, 2}, {"91+", 900, 1}, {"No Due Date", 1000, 1},
+		} {
+			assertContains(t, body, fmt.Sprintf(`<th>%s</th><td>$%d.%02d</td><td>%d</td><td><meter min="0" max="5425" value="%d" aria-label="%s"`,
+				bucket.label, bucket.cents/100, bucket.cents%100, bucket.count, bucket.cents, bucket.label))
+		}
+	}
+	assertGraph(body)
+	assertNotContains(t, body, "HIDDEN RECEIVABLE")
+	assertNotContains(t, body, "$9999.00")
+	assertNotContains(t, body, "Customer Credit")
+	pay(hidden.ID, 1000000, "aging-credit")
 	_, err = svc.SaveRole(ctx, authorization.Actor{UserID: admin}, role, "Receivables and Credit reader", []authorization.Grant{{Permission: "customer.view", Scope: authorization.All}, {Permission: "customer.financial.view", Scope: authorization.All}, {Permission: "invoice.view", Scope: authorization.Assigned}, {Permission: "credit.view", Scope: authorization.All}}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	body = requestBody(t, router, cookie, "GET", fmt.Sprintf("/customers/%d", c.ID), 200)
-	assertContains(t, body, "$21.00")
+	assertGraph(body)
 	assertContains(t, body, "Available: $1.00")
 	assertNotContains(t, body, "HIDDEN RECEIVABLE")
 	assertNotContains(t, body, "Sources</h4>")

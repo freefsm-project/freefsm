@@ -22,10 +22,7 @@ templ TagWidget(p TagWidgetData) {
 				</span>
 			}
 			if tagPermission(ctx, p.BaseURL, "attach") && !p.ReadOnly && len(p.AllTags) > 0 {
-				<select
-					class="tag-select"
-					hx-on:change="htmx.trigger(this, 'addTag')"
-				>
+				<select class="tag-select">
 					<option value="">Add Tag</option>
 					for _, t := range p.AllTags {
 						if !t.Retired && !tagInList(t.ID, p.Tags) {
@@ -36,8 +33,9 @@ templ TagWidget(p TagWidgetData) {
 				<script>
 					if (!window.freefsmTagListenerInstalled) {
 					window.freefsmTagListenerInstalled = true;
-					document.addEventListener('addTag', function(evt) {
+					document.addEventListener('change', function(evt) {
 						var select = evt.target;
+						if (!(select instanceof HTMLSelectElement) || !select.matches('#tag-widget .tag-select')) return;
 						var tagID = select.value;
 						if (!tagID) return;
 						var url = select.closest('#tag-widget').dataset.baseUrl + '/tags/' + tagID + '/attach';

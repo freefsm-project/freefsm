@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,33 @@ import (
 
 	"github.com/freefsm-project/freefsm/internal/authorization"
 )
+
+func TestCustomerReceivablesOverflowHTTP(t *testing.T) {
+	pool, client, router, sessions, company, admin := permissionHTTPFixture(t)
+	ctx := context.Background()
+	c := client.Customer.Create().SetCompanyID(company).SetDisplayName("Large balances").SaveX(ctx)
+	var issued int64
+	if err := pool.QueryRow(ctx, `SELECT id FROM statuses WHERE category_key='invoice:invoiced' LIMIT 1`).Scan(&issued); err != nil {
+		t.Fatal(err)
+	}
+	cookie := sessionCookie(t, ctx, sessions, admin)
+	path := fmt.Sprintf("/customers/%d", c.ID)
+	today := time.Now().UTC()
+	for i, due := range []time.Time{today.AddDate(0, 0, 10), today.AddDate(0, 0, -100)} {
+		client.Invoice.Create().SetCompanyID(company).SetCustomerID(c.ID).SetInvoiceNumber(int64(i + 1)).
+			SetStatusID(issued).SetTitle("Large invoice").SetInvoiceDate(today).SetDueDate(due).
+			SetLineItems(`[{"title":"Work","quantity":1,"unit_price":50000000000000000}]`).SaveX(ctx)
+		body := requestBody(t, router, cookie, "GET", path, 200)
+		if i == 0 {
+			assertContains(t, body, `Outstanding: <strong>$50000000000000000.00</strong>`)
+			continue
+		}
+		assertContains(t, body, "Receivables unavailable")
+		assertContains(t, body, "Customer Credit")
+		assertNotContains(t, body, "Outstanding:")
+		assertNotContains(t, body, `aria-label="Receivables aging"`)
+	}
+}
 
 func TestCustomerDashboardIndependentFailureHTTP(t *testing.T) {
 	pool, client, router, sessions, company, admin := permissionHTTPFixture(t)
@@ -37,6 +65,72 @@ func TestCustomerDashboardIndependentFailureHTTP(t *testing.T) {
 	assertNotContains(t, body, "No contacts")
 	assertContains(t, body, "Updated at")
 	assertContains(t, body, "Refresh dashboard")
+}
+
+func TestCustomerFinancialReadsRecheckWaitingAuthority(t *testing.T) {
+	pool, client, _, _, company, admin := permissionHTTPFixture(t)
+	auth := authorization.New(pool)
+	for _, change := range []string{"revoke financial grant", "archive customer before credit read"} {
+		t.Run(change, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			actor := authorization.Actor{UserID: admin}
+			role, err := auth.SaveRole(ctx, actor, 0, change, []authorization.Grant{
+				{Permission: "customer.view", Scope: authorization.All},
+				{Permission: "customer.financial.view", Scope: authorization.All},
+				{Permission: "invoice.view", Scope: authorization.All},
+				{Permission: "credit.view", Scope: authorization.All},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := client.User.Create().SetCompanyID(company).SetEmail(fmt.Sprintf("finance%d@test", role)).SetName("Reader").SetPasswordHash("hash").SetRole("tech").SaveX(ctx)
+			if err := auth.AssignUser(ctx, actor, u.ID, role); err != nil {
+				t.Fatal(err)
+			}
+			c := client.Customer.Create().SetCompanyID(company).SetDisplayName("Financial reader").SaveX(ctx)
+			reader := authorization.Actor{UserID: u.ID}
+			read := func() error {
+				if change == "revoke financial grant" {
+					_, err := auth.CustomerReceivableSources(ctx, reader, c.ID)
+					return err
+				}
+				_, err := auth.CustomerCreditTotal(ctx, reader, c.ID)
+				return err
+			}
+			if err := read(); err != nil {
+				t.Fatal(err)
+			}
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			var blocker int
+			if err := tx.QueryRow(ctx, `SELECT pg_backend_pid() FROM pg_advisory_xact_lock(190019)`).Scan(&blocker); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() { done <- read() }()
+			waitExportBlocker(t, ctx, pool, blocker)
+			want := authorization.ErrForbidden
+			if change == "revoke financial grant" {
+				_, err = tx.Exec(ctx, `DELETE FROM authorization_grants WHERE role_id=$1 AND permission='customer.financial.view'`, role)
+			} else {
+				want = authorization.ErrNotFound
+				_, err = tx.Exec(ctx, `UPDATE customers SET deleted_at=now() WHERE id=$1`, c.ID)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; !errors.Is(err, want) {
+				t.Fatalf("waiting read returned %v, want %v", err, want)
+			}
+		})
+	}
 }
 
 func TestCustomerDashboardWaitingCollectionRechecksAuthorityHTTP(t *testing.T) {

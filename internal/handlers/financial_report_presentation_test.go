@@ -221,7 +221,7 @@ func TestFinancialDashboardAttributionNoticeRendered(t *testing.T) {
 	ctx := context.WithValue(context.Background(), middleware.UserKey, &middleware.UserInfo{ID: 1, NavigationGrants: grants})
 	for _, widget := range []string{services.WidgetTodayOverview, services.WidgetFinancialSummary} {
 		for _, incomplete := range []bool{false, true} {
-			p := templates.DashboardData{Stats: services.DashboardStats{NetPaymentsAttributionIncomplete: incomplete, PaymentsCollectedTodayExact: "12.34", RevenueMonthExact: "56.78"}, Widgets: []services.DashboardWidgetView{{Type: widget}}}
+			p := templates.DashboardData{Cards: []templates.DashboardWidgetData{{Stats: services.DashboardStats{NetPaymentsAttributionIncomplete: incomplete, PaymentsCollectedTodayExact: "12.34", RevenueMonthExact: "56.78"}, Widget: services.DashboardWidgetView{Type: widget}}}}
 			w := httptest.NewRecorder()
 			if err := templates.DashboardPage(p).Render(ctx, w); err != nil {
 				t.Fatal(err)

@@ -1,10 +1,31 @@
 package templates
 
 import (
+	"context"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/freefsm-project/freefsm/internal/services"
 )
+
+templ DashboardRecords(records services.DashboardDrilldown, pagination PaginationData) {
+	@Layout(records.Title) {
+		<a href="/">Back to Dashboard</a>
+		<h2>{ records.Title }</h2>
+		<p>{ fmt.Sprintf("Total: %d", records.Total) }</p>
+		if records.Total == 0 {
+			<p>No matching records</p>
+		} else {
+			<ul>
+				for _, row := range records.Rows {
+					<li><a href={ templ.URL(row.URL) }>{ row.Title }</a></li>
+				}
+			</ul>
+			@Pagination(pagination)
+		}
+	}
+}
 
 templ DashboardPage(p DashboardData) {
 	@Layout("Dashboard") {
@@ -13,12 +34,12 @@ templ DashboardPage(p DashboardData) {
 				<a href="/" role="button" class="outline">Done</a>
 				<a href="/dashboard/widgets/new" role="button" class="outline">Add Widget</a>
 				if canAdmin(ctx) {
-					<form action="/dashboard/widgets/company-default" method="post">
+					<form action="/dashboard/widgets/company-default" method="post" hx-confirm="Publish this dashboard layout as the company default? It will apply to users without a personal layout. Existing personal layouts will be preserved.">
 						<input type="hidden" name="csrf_token" value={ csrfToken(ctx) }/>
 						<button type="submit" class="outline secondary">Save Company Default</button>
 					</form>
 				}
-				<form action="/dashboard/widgets/reset" method="post">
+				<form action="/dashboard/widgets/reset" method="post" hx-confirm="Discard your personal dashboard layout and return to the default? This affects only your dashboard.">
 					<input type="hidden" name="csrf_token" value={ csrfToken(ctx) }/>
 					<button type="submit" class="outline secondary">Reset</button>
 				</form>
@@ -26,172 +47,241 @@ templ DashboardPage(p DashboardData) {
 				<a href="/?edit_dashboard=1" role="button" class="outline">Customize Dashboard</a>
 			}
 		</div>
+		<script defer src={ templ.URL(staticAsset("/static/js/dashboard.js")) }></script>
 		<div class="dashboard-overview">
-			for _, w := range p.Widgets {
-				if w.Type == "clock" && navigationPermission(ctx, "time.view", "A", "O") {
-					<article class="dashboard-stat dashboard-widget-shell">
-						@DashboardCardTop("Time Clock", w, p.EditMode)
-						@ClockWidget(p.ClockWidget)
-					</article>
-				} else if w.Type == "customers" && navigationPermission(ctx, "customer.view", "A") {
-					<article class="dashboard-stat">
-						@DashboardCardTop("Customers", w, p.EditMode)
-						<p class="dashboard-metric">{ fmt.Sprintf("%d", p.Stats.TotalCustomers) }</p>
-						<p class="dashboard-meta">{ fmt.Sprintf("%d new this month", p.Stats.NewCustomersThisMonth) }</p>
-						@DashboardMonthlyBars(p.Stats.CustomerMonths)
-						<footer><a href="/customers" role="button" class="outline">View Customers</a></footer>
-					</article>
-				} else if w.Type == "jobs" && navigationPermission(ctx, "job.view", "A") {
-					<article class="dashboard-stat">
-						@DashboardCardTop("Jobs", w, p.EditMode)
-						<p class="dashboard-metric">{ fmt.Sprintf("%d", p.Stats.TotalJobs) }</p>
-						<p class="dashboard-meta">
-							if p.Stats.JobsOverdue > 0 {
-								<span class="dashboard-danger">{ fmt.Sprintf("%d overdue", p.Stats.JobsOverdue) }</span>
-							} else {
-								<span>No overdue jobs</span>
-							}
-						</p>
-						@DashboardMonthlyBars(p.Stats.JobMonths)
-						<footer><a href="/jobs" role="button" class="outline">View Jobs</a></footer>
-					</article>
-				} else if w.Type == "invoices" && navigationPermission(ctx, "invoice.view", "A") {
-					<article class="dashboard-stat">
-						@DashboardCardTop("Invoices", w, p.EditMode)
-						<p class="dashboard-metric">{ fmt.Sprintf("%d", p.Stats.TotalInvoices) }</p>
-						<p class="dashboard-meta">
-							{ fmt.Sprintf("%d paid, %d unpaid", p.Stats.InvoicesPaid, p.Stats.InvoicesUnpaid) }
-							if p.Stats.InvoicesOverdue > 0 {
-								<span>, <span class="dashboard-danger">{ fmt.Sprintf("%d overdue", p.Stats.InvoicesOverdue) }</span></span>
-							}
-						</p>
-						@DashboardMonthlyBars(p.Stats.InvoiceMonths)
-						<footer><a href="/invoices" role="button" class="outline">View Invoices</a></footer>
-					</article>
-				} else if w.Type == "projects" && navigationPermission(ctx, "project.view", "A") {
-					<article class="dashboard-stat">
-						@DashboardCardTop("Projects", w, p.EditMode)
-						<p class="dashboard-metric">{ fmt.Sprintf("%d", p.Stats.TotalProjects) }</p>
-						<p class="dashboard-meta">{ fmt.Sprintf("%d active, %d completed", p.Stats.ProjectsActive, p.Stats.ProjectsCompleted) }</p>
-						@DashboardMonthlyBars(p.Stats.ProjectMonths)
-						<footer><a href="/projects" role="button" class="outline">View Projects</a></footer>
-					</article>
-				} else if w.Type == "today_overview" && navigationOverview(ctx) {
-					<article class="dashboard-stat dashboard-today">
-						@DashboardCardTop("Overview - Today", w, p.EditMode)
-						<div class="dashboard-today-body">
-							<div class="dashboard-today-grid">
-								<div><span>{ fmt.Sprintf("%d", p.Stats.NewJobsToday) }</span><small>Jobs</small></div>
-								<div><span>{ fmt.Sprintf("%d", p.Stats.NewQuotesToday) }</span><small>Quotes</small></div>
-								<div><span>{ fmt.Sprintf("%d", p.Stats.NewInvoicesToday) }</span><small>Invoices</small></div>
-								<div><span>{ dashboardAmount(p.Stats.PaymentsCollectedTodayExact,p.Stats.PaymentsCollectedToday) }</span><small>Net Payments</small></div>
-								<div><span>{ fmt.Sprintf("%d", p.Stats.CustomersCreatedToday) }</span><small>Customers</small></div>
-							</div>
-							if p.Stats.NetPaymentsAttributionIncomplete {
-								<p role="status">Net Payments recording-time attribution is incomplete: historical cash events with unknown recording times are excluded from today's and this month's totals.</p>
-							}
-							<div class="dashboard-gauge-wrap">
-								<div class="dashboard-gauge" style={ fmt.Sprintf("--gauge-value:%d%%", p.Stats.JobsCompletedPercent) }>
-									<div class="dashboard-gauge-center">
-										<strong>{ fmt.Sprintf("%d/%d", p.Stats.JobsCompletedToday, p.Stats.JobsScheduledToday) }</strong>
-										<small>Done</small>
-									</div>
-								</div>
-							</div>
-						</div>
-					</article>
-				} else if w.Type == "assigned_work" && navigationPermission(ctx, "job.view", "J") {
-					<article class="dashboard-panel">
-						@DashboardCardTop("Assigned Work", w, p.EditMode)
-						<p>Use Jobs or Schedule to view work assigned to you.</p>
-						<footer class="dashboard-assigned-actions">
-							<a href="/jobs" role="button" class="outline">View Jobs</a>
-							<a href="/schedule" role="button" class="outline">View Schedule</a>
-						</footer>
-					</article>
-				}
+			for _, card := range p.Cards {
+				@DashboardWidget(card, p.EditMode)
 			}
 		</div>
-		for _, w := range p.Widgets {
-			if w.Type == "recent_activity" && navigationDocuments(ctx) {
-				<section class="dashboard-widget-panel">
-					@DashboardCardTop("Recent Activity", w, p.EditMode)
-					<div class="dashboard-work-queues">
-						<article class="dashboard-panel">
-							@DashboardSubcardTop("Recent Jobs")
-							<table>
-								<thead><tr><th>Job</th><th>Customer</th><th>Date</th></tr></thead>
-								<tbody>
-									if len(p.Stats.RecentJobs) == 0 {
-										<tr><td colspan="3" class="dashboard-empty">No recent jobs</td></tr>
-									}
-									for _, j := range p.Stats.RecentJobs {
-										<tr><td><a href={ templ.URL(fmt.Sprintf("/jobs/%d", j.ID)) }>{ j.DisplayName }</a></td><td>{ j.Customer }</td><td><small>{ j.CreatedAt }</small></td></tr>
-									}
-								</tbody>
-							</table>
-						</article>
-						<article class="dashboard-panel">
-							@DashboardSubcardTop("Recent Invoices")
-							<table>
-								<thead><tr><th>Invoice</th><th>Customer</th><th>Amount</th></tr></thead>
-								<tbody>
-									if len(p.Stats.RecentInvoices) == 0 {
-										<tr><td colspan="3" class="dashboard-empty">No recent invoices</td></tr>
-									}
-									for _, inv := range p.Stats.RecentInvoices {
-										<tr><td><a href={ templ.URL(fmt.Sprintf("/invoices/%d", inv.ID)) }>{ inv.Title }</a></td><td>{ inv.Customer }</td><td class="dashboard-amount">{ dashboardAmount(inv.TotalExact,inv.Total) }</td></tr>
-									}
-								</tbody>
-							</table>
-						</article>
-						<article class="dashboard-panel">
-							@DashboardSubcardTop("Recent Estimates")
-							<table>
-								<thead><tr><th>Estimate</th><th>Customer</th><th>Amount</th></tr></thead>
-								<tbody>
-									if len(p.Stats.RecentEstimates) == 0 {
-										<tr><td colspan="3" class="dashboard-empty">No recent estimates</td></tr>
-									}
-									for _, e := range p.Stats.RecentEstimates {
-										<tr><td><a href={ templ.URL(fmt.Sprintf("/estimates/%d", e.ID)) }>{ e.Title }</a></td><td>{ e.Customer }</td><td class="dashboard-amount">{ dashboardAmount(e.TotalExact,e.Total) }</td></tr>
-									}
-								</tbody>
-							</table>
-						</article>
-					</div>
-				</section>
-			} else if w.Type == "financial_summary" && navigationPermission(ctx, "customer.financial.view", "A") && navigationPermission(ctx, "invoice.view", "A") {
-				<section class="dashboard-widget-panel">
-					@DashboardCardTop("Financial Summary", w, p.EditMode)
-					<div class="dashboard-financials">
-						<article class="dashboard-stat">
-							@DashboardSubcardTop("Net Payments This Month")
-							<p class="dashboard-metric dashboard-metric-sm">{ dashboardAmount(p.Stats.RevenueMonthExact,p.Stats.RevenueMonth) }</p>
-							if p.Stats.NetPaymentsAttributionIncomplete {
-								<p role="status">Recording-time attribution is incomplete: historical cash events with unknown recording times are excluded from Net Payments.</p>
-							}
-						</article>
-						<article class="dashboard-stat">
-							@DashboardSubcardTop("Outstanding Receivables")
-							<p class="dashboard-metric dashboard-metric-sm">{ dashboardAmount(p.Stats.OutstandingReceivablesExact,p.Stats.OutstandingReceivables) }</p>
-						</article>
-						<article class="dashboard-stat">
-							@DashboardSubcardTop("Overdue")
-							<p class="dashboard-metric dashboard-metric-sm">
-								if p.Stats.OverdueAmount > 0 {
-									<span class="dashboard-danger">{ dashboardAmount(p.Stats.OverdueAmountExact,p.Stats.OverdueAmount) }</span>
-								} else {
-									{ dashboardAmount(p.Stats.OverdueAmountExact,p.Stats.OverdueAmount) }
-								}
-							</p>
-							<p class="dashboard-meta">{ fmt.Sprintf("%d invoices", p.Stats.InvoicesOverdue) }</p>
-						</article>
-					</div>
-				</section>
-			}
-		}
 	}
+}
+
+func dashboardVisible(ctx context.Context, kind string) bool {
+	switch kind {
+	case services.WidgetRecentActivity:
+		return navigationDocuments(ctx)
+	case services.WidgetTodayOverview:
+		return navigationOverview(ctx)
+	case services.WidgetFinancialSummary:
+		return navigationPermission(ctx, "customer.financial.view", "A") && navigationPermission(ctx, "invoice.view", "A")
+	default:
+		return getUser(ctx) != nil
+	}
+}
+
+templ DashboardWidget(p DashboardWidgetData, edit bool) {
+	{{ w := p.Widget }}
+	if dashboardVisible(ctx,w.Type) {
+		<article data-dashboard-widget={ w.Type } aria-label={ w.Title } class={ "dashboard-stat", "dashboard-widget-shell", templ.KV("dashboard-wide",w.Type==services.WidgetRecentActivity || w.Type==services.WidgetFinancialSummary) }>
+			@DashboardCardTop(w.Title, w, edit)
+			<div class="dashboard-refresh">
+				<small role="status">
+					if p.Unavailable {
+						Widget unavailable
+					} else {
+						Updated at <time datetime={ p.UpdatedAt.Format(time.RFC3339Nano) }>{ displayDateTime(ctx,p.UpdatedAt) } { p.UpdatedAt.Location().String() }</time>
+					}
+				</small>
+				<button type="button" class="outline secondary" data-dashboard-refresh={ "/dashboard/widgets/" + w.Type + "/refresh" }>
+					if p.Unavailable {
+						Retry
+					} else {
+						Refresh
+					}
+				</button>
+			</div>
+			if !p.Unavailable {
+				@dashboardContents(p)
+			}
+		</article>
+	}
+}
+
+templ dashboardContents(p DashboardWidgetData) {
+	{{ stats := p.Stats }}
+	switch p.Widget.Type {
+		case services.WidgetClock:
+			@ClockWidget(p.ClockWidget)
+		case services.WidgetCustomers:
+			@dashboardTotal(stats.TotalCustomers, stats.Links["TotalCustomers"])
+			<p class="dashboard-meta">
+				@dashboardCount(stats.Links["NewCustomersThisMonth"], stats.NewCustomersThisMonth, "new this month")
+			</p>
+			@DashboardMonthlyBars(stats.CustomerMonths)
+			@dashboardView("Customers", stats.Links["TotalCustomers"])
+		case services.WidgetJobs:
+			@dashboardTotal(stats.TotalJobs, stats.Links["TotalJobs"])
+			<p class="dashboard-meta">
+				@dashboardCount(stats.Links["JobsOverdue"], stats.JobsOverdue, "overdue")
+			</p>
+			@DashboardMonthlyBars(stats.JobMonths)
+			@dashboardView("Jobs", stats.Links["TotalJobs"])
+		case services.WidgetInvoices:
+			@dashboardTotal(stats.TotalInvoices, stats.Links["TotalInvoices"])
+			<p class="dashboard-meta">
+				@dashboardCount(stats.Links["InvoicesPaid"], stats.InvoicesPaid, "paid")
+				@dashboardCount(stats.Links["InvoicesUnpaid"], stats.InvoicesUnpaid, "unpaid")
+				@dashboardCount(stats.Links["InvoicesOverdue"], stats.InvoicesOverdue, "overdue")
+			</p>
+			@DashboardMonthlyBars(stats.InvoiceMonths)
+			@dashboardView("Invoices", stats.Links["TotalInvoices"])
+		case services.WidgetProjects:
+			@dashboardTotal(stats.TotalProjects, stats.Links["TotalProjects"])
+			<p class="dashboard-meta">
+				@dashboardCount(stats.Links["ProjectsActive"], stats.ProjectsActive, "active")
+				@dashboardCount(stats.Links["ProjectsCompleted"], stats.ProjectsCompleted, "completed")
+			</p>
+			@DashboardMonthlyBars(stats.ProjectMonths)
+			@dashboardView("Projects", stats.Links["TotalProjects"])
+		case services.WidgetTodayOverview:
+			<div class="dashboard-today-body">
+				<strong>Created today</strong>
+				<div class="dashboard-today-grid">
+					@dashboardCount(stats.Links["NewJobsToday"], stats.NewJobsToday, "Jobs")
+					@dashboardCount(stats.Links["NewQuotesToday"], stats.NewQuotesToday, "Estimates")
+					@dashboardCount(stats.Links["NewInvoicesToday"], stats.NewInvoicesToday, "Invoices")
+					@dashboardCount(stats.Links["CustomersCreatedToday"], stats.CustomersCreatedToday, "Customers")
+				</div>
+				<div>Net Payments today: { dashboardAmount(stats.PaymentsCollectedTodayExact,stats.PaymentsCollectedToday) }</div>
+				if stats.NetPaymentsAttributionIncomplete {
+					<p role="status">Net Payments recording-time attribution is incomplete: historical cash events with unknown recording times are excluded from today's and this month's totals.</p>
+				}
+				if stats.JobsScheduledToday == 0 {
+					<p>No scheduled Jobs</p>
+				} else {
+					<div class="dashboard-gauge-wrap">
+						<div class="dashboard-gauge" style={ fmt.Sprintf("--gauge-value:%d%%", stats.JobsCompletedPercent) }>
+							<div class="dashboard-gauge-center">
+								<strong>{ fmt.Sprintf("%d/%d", stats.JobsCompletedToday, stats.JobsScheduledToday) }</strong>
+								<small>Completed</small>
+							</div>
+						</div>
+					</div>
+					@dashboardCount(stats.Links["JobsCompletedToday"], stats.JobsCompletedToday, "completed")
+					@dashboardCount(stats.Links["JobsScheduledToday"], stats.JobsScheduledToday, "scheduled Jobs")
+				}
+			</div>
+		case services.WidgetQuickActions:
+			for _, action := range dashboardCreationLinks(ctx) {
+				<a role="button" class="outline" href={ templ.URL(action.URL) }>{ action.Label }</a>
+			}
+		case services.WidgetTodaySchedule,services.WidgetAssignedWork:
+			if len(p.Work) == 0 {
+				if p.Widget.Type == services.WidgetAssignedWork {
+					<p>No overdue, today or unscheduled assigned work</p>
+				} else {
+					<p>No scheduled Jobs</p>
+				}
+			}
+			for i, item := range p.Work {
+				if item.Group != "" && (i == 0 || item.Group != p.Work[i-1].Group) {
+					<strong>{ item.Group }</strong>
+				}
+				<div class="dashboard-work-item">
+					<a href={ templ.URL(item.URL) }>{ item.Title }</a>
+					<div>{ item.When } { item.Status }</div>
+					if item.Customer != "" {
+						<div>{ item.Customer }</div>
+					}
+					if item.Location != "" {
+						<div>{ item.Location }</div>
+					}
+					if len(item.Assignees) > 0 {
+						<small>Assigned to: { strings.Join(item.Assignees,", ") }</small>
+					}
+				</div>
+			}
+			<footer class="dashboard-assigned-actions">
+				<a href="/jobs" role="button" class="outline">View Jobs</a>
+				<a href="/schedule" role="button" class="outline">View Schedule</a>
+			</footer>
+		case services.WidgetRecentActivity:
+			<div class="dashboard-work-queues">
+				<article class="dashboard-panel">
+					@DashboardSubcardTop("Recent Jobs")
+					<table>
+						<thead><tr><th>Job</th><th>Customer</th><th>Date</th></tr></thead>
+						<tbody>
+							if len(stats.RecentJobs) == 0 {
+								<tr><td colspan="3" class="dashboard-empty">No recent jobs</td></tr>
+							}
+							for _, j := range stats.RecentJobs {
+								<tr><td><a href={ templ.URL(fmt.Sprintf("/jobs/%d", j.ID)) }>{ j.DisplayName }</a></td><td>{ j.Customer }</td><td><small>{ j.CreatedAt }</small></td></tr>
+							}
+						</tbody>
+					</table>
+				</article>
+				<article class="dashboard-panel">
+					@DashboardSubcardTop("Recent Invoices")
+					<table>
+						<thead><tr><th>Invoice</th><th>Customer</th><th>Amount</th></tr></thead>
+						<tbody>
+							if len(stats.RecentInvoices) == 0 {
+								<tr><td colspan="3" class="dashboard-empty">No recent invoices</td></tr>
+							}
+							for _, inv := range stats.RecentInvoices {
+								<tr><td><a href={ templ.URL(fmt.Sprintf("/invoices/%d", inv.ID)) }>{ inv.Title }</a></td><td>{ inv.Customer }</td><td class="dashboard-amount">{ dashboardAmount(inv.TotalExact,inv.Total) }</td></tr>
+							}
+						</tbody>
+					</table>
+				</article>
+				<article class="dashboard-panel">
+					@DashboardSubcardTop("Recent Estimates")
+					<table>
+						<thead><tr><th>Estimate</th><th>Customer</th><th>Amount</th></tr></thead>
+						<tbody>
+							if len(stats.RecentEstimates) == 0 {
+								<tr><td colspan="3" class="dashboard-empty">No recent estimates</td></tr>
+							}
+							for _, e := range stats.RecentEstimates {
+								<tr><td><a href={ templ.URL(fmt.Sprintf("/estimates/%d", e.ID)) }>{ e.Title }</a></td><td>{ e.Customer }</td><td class="dashboard-amount">{ dashboardAmount(e.TotalExact,e.Total) }</td></tr>
+							}
+						</tbody>
+					</table>
+				</article>
+			</div>
+		case services.WidgetFinancialSummary:
+			<div class="dashboard-financials">
+				<article class="dashboard-stat">
+					@DashboardSubcardTop("Net Payments This Month")
+					<p class="dashboard-metric dashboard-metric-sm">{ dashboardAmount(stats.RevenueMonthExact,stats.RevenueMonth) }</p>
+					if stats.NetPaymentsAttributionIncomplete {
+						<p role="status">Recording-time attribution is incomplete: historical cash events with unknown recording times are excluded from Net Payments.</p>
+					}
+				</article>
+				<article class="dashboard-stat">
+					@DashboardSubcardTop("Outstanding Receivables")
+					<p class="dashboard-metric dashboard-metric-sm">{ dashboardAmount(stats.OutstandingReceivablesExact,stats.OutstandingReceivables) }</p>
+				</article>
+				<article class="dashboard-stat">
+					@DashboardSubcardTop("Overdue")
+					<p class="dashboard-metric dashboard-metric-sm">
+						if stats.OverdueAmount > 0 {
+							<span class="dashboard-danger">{ dashboardAmount(stats.OverdueAmountExact,stats.OverdueAmount) }</span>
+						} else {
+							{ dashboardAmount(stats.OverdueAmountExact,stats.OverdueAmount) }
+						}
+					</p>
+					if link := stats.Links["InvoicesOverdue"]; link != "" {
+						<p class="dashboard-meta">
+							@dashboardCount(link, stats.InvoicesOverdue, "invoices")
+						</p>
+					}
+				</article>
+			</div>
+	}
+}
+
+templ dashboardTotal(count int, link string) {
+	<a href={ templ.URL(link) }><p class="dashboard-metric">{ fmt.Sprint(count) }</p></a>
+}
+
+templ dashboardView(title, link string) {
+	<footer><a href={ templ.URL(link) } role="button" class="outline">View { title }</a></footer>
+}
+
+templ dashboardCount(link string, count int, label string) {
+	<a href={ templ.URL(link) }>{ fmt.Sprintf("%d %s",count,label) }</a>
 }
 
 templ DashboardCardTop(title string, w services.DashboardWidgetView, editMode bool) {
@@ -208,22 +298,24 @@ templ DashboardSubcardTop(title string) {
 }
 
 templ DashboardMonthlyBars(bars []services.DashboardMonthlyBar) {
-	<div class="dashboard-monthly-bars" aria-label="12 month trend">
+	<small>Created by month · last 12 months including this month to date</small>
+	<div class="dashboard-monthly-bars">
 		for _, bar := range bars {
-			<div class="dashboard-monthly-bar-wrap" title={ fmt.Sprintf("%s: %d", bar.Title, bar.Total) }>
+			<a class="dashboard-monthly-bar-wrap" href={ templ.URL(bar.URL) } aria-label={ fmt.Sprintf("%s: %d created", bar.Title, bar.Total) } title={ fmt.Sprintf("%s: %d", bar.Title, bar.Total) }>
 				<div class="dashboard-monthly-bar" aria-hidden="true">
 					for _, segment := range bar.Segments {
 						<span class={ "dashboard-monthly-segment", segment.CSSClass } style={ fmt.Sprintf("height:%d%%", segment.PercentOfMax) }></span>
 					}
 				</div>
 				<small>{ bar.Label }</small>
-			</div>
+				<small>{ fmt.Sprint(bar.Total) }</small>
+			</a>
 		}
 	</div>
 }
 
 templ DashboardWidgetControls(w services.DashboardWidgetView, editMode bool) {
-	if editMode && w.Persisted {
+	if editMode && w.ID != 0 {
 		<div class="dashboard-widget-controls">
 			<form action="/dashboard/widgets/reorder" method="post">
 				<input type="hidden" name="csrf_token" value={ csrfToken(ctx) }/>

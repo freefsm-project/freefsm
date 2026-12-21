@@ -6,6 +6,7 @@ import (
 
 	"github.com/freefsm-project/freefsm/internal/authorization"
 	"github.com/freefsm-project/freefsm/internal/middleware"
+	"github.com/freefsm-project/freefsm/internal/services"
 )
 
 // Navigation uses effective grants loaded with this request, never Role labels.
@@ -119,6 +120,18 @@ func creationLinks(ctx context.Context) []navigationLink {
 		if navigationPermission(ctx, domain.URL+".create", "A") {
 			links = append(links, navigationLink{"/" + domain.URL + "s/new", "New " + domain.Label})
 		}
+	}
+	return links
+}
+
+func dashboardCreationLinks(ctx context.Context) []navigationLink {
+	p, ok := authorization.NavigationPrincipal(ctx)
+	if !ok {
+		return nil
+	}
+	var links []navigationLink
+	for _, kind := range services.DashboardQuickActions(p) {
+		links = append(links, navigationLink{"/" + kind + "s/new", "New " + strings.ToUpper(kind[:1]) + kind[1:]})
 	}
 	return links
 }

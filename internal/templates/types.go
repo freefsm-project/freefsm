@@ -142,10 +142,17 @@ type SetupPageData struct {
 }
 
 type DashboardData struct {
+	Cards    []DashboardWidgetData
+	EditMode bool
+}
+
+type DashboardWidgetData struct {
+	Widget      services.DashboardWidgetView
 	Stats       services.DashboardStats
 	ClockWidget ClockWidgetData
-	Widgets     []services.DashboardWidgetView
-	EditMode    bool
+	Work        []services.DashboardWorkItem
+	UpdatedAt   time.Time
+	Unavailable bool
 }
 
 type DashboardAddWidgetData struct {
@@ -1658,6 +1665,7 @@ type CustomFieldsWidgetData struct {
 }
 
 type ClockWidgetData struct {
+	ElapsedMS   int64
 	EntryID     int64
 	IsClockedIn bool
 	Duration    string

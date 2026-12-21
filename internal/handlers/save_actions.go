@@ -258,7 +258,7 @@ func guardedOnlineActions(s *authorization.Service, cfg *config.Config, current 
 // authorization/DetailsTransaction boundary. Legacy multi-step actions are
 // deliberately excluded from rollback-to-revise assurances.
 func atomicSavePath(path string) bool {
-	if path == authorization.EmailEnablePath {
+	if path == authorization.EmailEnablePath || dashboardLayoutSavePath(path) {
 		return true
 	}
 	// Customer lifecycle commands own one fenced transaction containing the
@@ -308,6 +308,24 @@ func atomicSavePath(path string) bool {
 	return false
 }
 
+func dashboardLayoutSavePath(path string) bool {
+	switch path {
+	case "/dashboard/widgets/add", "/dashboard/widgets/reorder", "/dashboard/widgets/reset", "/dashboard/widgets/company-default":
+		return true
+	}
+	raw, ok := strings.CutPrefix(path, "/dashboard/widgets/")
+	if !ok {
+		return false
+	}
+	raw, ok = strings.CutSuffix(raw, "/remove")
+	if !ok {
+		return false
+	}
+	// Built-in widgets have negative IDs until the first personal edit.
+	id, err := strconv.ParseInt(raw, 10, 64)
+	return err == nil && id != 0
+}
+
 func timeEntrySavePath(path string) bool {
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	if len(parts) == 1 {
@@ -321,7 +339,7 @@ func timeEntrySavePath(path string) bool {
 }
 
 func noChangeSavePath(path string) bool {
-	if path == authorization.EmailEnablePath {
+	if path == authorization.EmailEnablePath || dashboardLayoutSavePath(path) {
 		return true
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")

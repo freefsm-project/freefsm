@@ -35,8 +35,12 @@ const { chromium } = require('playwright-core');
   await page.goto(base+'/customers/'+customer);
   assert.match(await page.locator('#tag-widget').innerText(),/Browser renamed/);
   assert.doesNotMatch(await page.locator('#tag-widget').innerText(),/retired/);
+  // Keep the replacement picker in its pre-settle window during rapid reattachment.
+  const normalDelay=await page.evaluate(()=>htmx.config.defaultSettleDelay);
+  await page.evaluate(()=>{htmx.config.defaultSettleDelay=1500;});
   await page.locator('.tag-remove').click();
   await page.locator('.tag-badge').waitFor({state:'detached'});
+  await page.evaluate(delay=>{htmx.config.defaultSettleDelay=delay;},normalDelay);
   await page.locator('.tag-select').selectOption({label:'Browser renamed'});
   await page.locator('.tag-badge').filter({hasText:'Browser renamed'}).waitFor();
   await page.locator('.tag-remove').click();
