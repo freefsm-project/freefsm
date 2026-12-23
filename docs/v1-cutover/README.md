@@ -22,7 +22,7 @@ integration baseline, the linked #111 code and tests below show what changed.
 
 | Domain | Current authority and retained dependencies | Next decision or blocker |
 |---|---|---|
-| [Authorization](authorization.md) | Reviewed memberships and effective grants, never labels. Only protected Administrator automatically receives new permissions. [Route checks](../../internal/handlers/authorization_cutover_test.go) cover Project and Invoice actions and denial of legacy occurrence creation/cancellation. | Review every account, including disabled users. Trace remaining label and no-request fallbacks through workers, history and settlement; prove denial or isolate callers. |
+| [Authorization](authorization.md) | At `fe7dfa8`, conversion controls and administrative history consulted legacy labels. #111 uses current grants for detail controls, history links and conversion lineage. `/me` still requires the legacy display label. Only protected Administrator automatically receives new permissions. | Review every account, including disabled users. Verify [registered routes](../../internal/handlers/authorization_cutover_test.go), preserve client compatibility and isolate unbound callers before dropping `users.role`. |
 | [Field API](field-api.md) | Password login returns 410; pair devices. [Job reads](../../internal/authorization/field_job_links.go) check selected links and grants. [Checklist reads](../../internal/authorization/subtasks.go) require reviewed identities, not JSON positions. | Account for every client, quarantined session and outstanding operation. Verify [sync continuity and invalidation](../../internal/handlers/assigned_contact_membership_test.go) across the upgrade. |
 | [Workflows, planning, fields and time](workflows.md) | Archive closes ordinary Job edits; finished categories still feed reports. Retain checklist JSON, assignment projections, notes baselines and captured field pairs. Occurrence service code remains despite route denial. | Review Status IDs, Subtask mappings, dispatch, notes, shared-field cycles and clock conflicts. Resolve malformed or archived review targets without inventing history. |
 | [Ownership and masters](ownership.md) | Preserve original authors, uploaders and typed parents. [Comment preflight](../../internal/database/comment_ownership_preflight.go) checks recorded relationships. Job forms and SQL mirrors still read or write singular selections. | Resolve identity and association conflicts, verify durable bytes, and compare scope across browser, sync, Activity and CSV download. A selection alone grants no access. |
@@ -35,7 +35,7 @@ integration baseline, the linked #111 code and tests below show what changed.
 * **Earlier builds:** [#109 history](fixtures.md#what-was-actually-exercised)
   includes focused native RC1 upgrade, cold rollback and clean loaded stops
   against `1a227f6`. Those results do not transfer to this candidate.
-* **#111:** [two recorded database checks](fixtures.md#ticket-local-database-checks)
+* **#111:** [two recorded database checks](fixtures.md#ticket-local-database-checks-prior-run)
   used v0.7.0 SQL and synthetic rows: archive/conversion/File preservation on
   rerun and unchanged state on repeated association refusal. The original
   rich source remains blocked. Test names elsewhere identify coverage, not
