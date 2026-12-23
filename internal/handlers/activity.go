@@ -259,14 +259,10 @@ func (h *ActivityHandler) ListAll(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
-	if r.URL.Path == "/settings/activity/history" {
-		if !u.ProtectedAdministrator {
-			http.Error(w, "Forbidden", http.StatusForbidden)
-			return
-		}
-		filtered := parsed.scope.(services.FilteredActivityScope)
-		filtered.Operational = false
-		parsed.scope = filtered
+	administrative := r.URL.Path == "/settings/activity/history"
+	if administrative && !u.ProtectedAdministrator {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
 	}
 	if parsed.page > 0 {
 		http.Redirect(w, r, r.URL.Path+"?"+parsed.filters.Encode(), http.StatusSeeOther)
@@ -275,25 +271,41 @@ func (h *ActivityHandler) ListAll(w http.ResponseWriter, r *http.Request) {
 
 	var page services.ActivityPage
 	var rows []templates.ActivityEntry
-	load := func() error {
-		var err error
-		page, rows, err = h.listAndResolve(r.Context(), u, parsed.scope, objectActivityLimit, parsed.cursor, parsed.direction)
-		return err
-	}
-	if r.URL.Path == "/settings/activity/history" {
+	if administrative {
 		auth, ok := authorization.FromContext(r.Context())
 		if !ok {
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
 		}
+		filtered := parsed.scope.(services.FilteredActivityScope)
+		filtered.Operational = false
 		err = auth.Service.WithinPermission(r.Context(), auth.Actor, "audit.view", authorization.Sealed, func(tx pgx.Tx, p authorization.Principal) error {
-			if err := load(); err != nil {
+			// Resolve live links with the sealed reader's current grants. Applying
+			// navigation filters to the whole history would drop retained events
+			// whose targets no longer exist. Only an explicitly authorized
+			// conversion query can also bind its exact provenance root.
+			targetCtx := authorization.WithNavigationReads(r.Context(), p)
+			listCtx := r.Context()
+			if _, lineage := filtered.Scope.(services.ConversionActivityScope); lineage {
+				listCtx = targetCtx
+			}
+			var err error
+			page, err = h.svc.List(listCtx, services.ActivityListRequest{
+				CompanyID: p.CompanyID,
+				Scope:     filtered,
+				Page:      services.ActivityPageRequest{Limit: objectActivityLimit, Cursor: parsed.cursor, Direction: parsed.direction},
+			})
+			if err != nil {
+				return err
+			}
+			rows, err = h.resolveRows(targetCtx, u, page.Entries)
+			if err != nil {
 				return err
 			}
 			return protectedaudit.RecordProduct(r.Context(), tx, protectedaudit.ProductAction{ActorID: p.UserID, RoleID: p.RoleID, Action: "audit.view", Scope: string(authorization.Sealed), TargetType: "company", TargetID: p.CompanyID, Channel: "web", Detail: map[string]string{"surface": "administrative-history"}})
 		})
 	} else {
-		err = load()
+		page, rows, err = h.listAndResolve(r.Context(), u, parsed.scope, objectActivityLimit, parsed.cursor, parsed.direction)
 	}
 	if err != nil {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -494,14 +506,19 @@ func (h *ActivityHandler) listAndResolve(ctx context.Context, u *middleware.User
 	if err != nil {
 		return services.ActivityPage{}, nil, err
 	}
-	if _, ok := authorization.FromContext(ctx); ok && len(page.Entries) > 0 && page.Entries[0].CurrentURL != "" {
-		return page, activityRows(ctx, page.Entries, services.ActivityResolution{}), nil
+	rows, err := h.resolveRows(ctx, u, page.Entries)
+	return page, rows, err
+}
+
+func (h *ActivityHandler) resolveRows(ctx context.Context, u *middleware.UserInfo, entries []services.ActivityEntry) ([]templates.ActivityEntry, error) {
+	if _, ok := authorization.FromContext(ctx); ok && len(entries) > 0 && entries[0].CurrentURL != "" {
+		return activityRows(ctx, entries, services.ActivityResolution{}), nil
 	}
-	resolution, err := h.resolver.Resolve(ctx, u.CompanyID, services.ActivityViewer{ID: u.ID, Role: u.Role, ProtectedAdministrator: u.ProtectedAdministrator}, page.Entries)
+	resolution, err := h.resolver.Resolve(ctx, u.CompanyID, services.ActivityViewer{ID: u.ID, Role: u.Role, ProtectedAdministrator: u.ProtectedAdministrator}, entries)
 	if err != nil {
-		return services.ActivityPage{}, nil, err
+		return nil, err
 	}
-	return page, activityRows(ctx, page.Entries, resolution), nil
+	return activityRows(ctx, entries, resolution), nil
 }
 
 func activityRows(ctx context.Context, entries []services.ActivityEntry, resolution services.ActivityResolution) []templates.ActivityEntry {

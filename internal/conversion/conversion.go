@@ -82,6 +82,19 @@ type Service struct {
 func New(db *pgxpool.Pool) *Service { return &Service{db: db, now: time.Now} }
 
 func (s *Service) ConversionEligibility(ctx context.Context, actor Actor, estimateID int64) (Eligibility, error) {
+	request, bound := authorization.FromContext(ctx)
+	if bound {
+		if request.Actor.UserID != actor.ID {
+			return Eligibility{}, ErrForbidden
+		}
+		// Both actions use the source Estimate's Job scope, including when
+		// there is no Job and each action requires All Records.
+		for _, permission := range []string{"estimate.convert", "invoice.create"} {
+			if err := request.Service.ParentAccess(ctx, request.Actor, "estimate", estimateID, permission); err != nil {
+				return Eligibility{}, err
+			}
+		}
+	}
 	var jobID *int64
 	var deletedAt, hiddenAt *time.Time
 	err := s.db.QueryRow(ctx, `SELECT e.job_id,e.deleted_at,e.conversion_hidden_at FROM estimates e WHERE e.company_id=$1 AND e.id=$2`, actor.CompanyID, estimateID).Scan(&jobID, &deletedAt, &hiddenAt)
@@ -96,8 +109,10 @@ func (s *Service) ConversionEligibility(ctx context.Context, actor Actor, estima
 		return Eligibility{}, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = authorizeDocument(ctx, tx, actor, jobID); err != nil {
-		return Eligibility{}, err
+	if !bound {
+		if _, err = authorizeDocument(ctx, tx, actor, jobID); err != nil {
+			return Eligibility{}, err
+		}
 	}
 	e := Eligibility{Allowed: deletedAt == nil && hiddenAt == nil}
 	var r Result
@@ -112,6 +127,15 @@ func (s *Service) ConversionEligibility(ctx context.Context, actor Actor, estima
 }
 
 func (s *Service) RevertEligibility(ctx context.Context, actor Actor, invoiceID int64) (Eligibility, error) {
+	request, bound := authorization.FromContext(ctx)
+	if bound {
+		if request.Actor.UserID != actor.ID {
+			return Eligibility{}, ErrForbidden
+		}
+		if err := request.Service.ParentAccess(ctx, request.Actor, "invoice", invoiceID, "invoice.revert"); err != nil {
+			return Eligibility{}, err
+		}
+	}
 	var r Result
 	var jobID *int64
 	var archived *time.Time
@@ -127,8 +151,10 @@ func (s *Service) RevertEligibility(ctx context.Context, actor Actor, invoiceID 
 		return Eligibility{}, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err = authorizeDocument(ctx, tx, actor, jobID); err != nil {
-		return Eligibility{}, err
+	if !bound {
+		if _, err = authorizeDocument(ctx, tx, actor, jobID); err != nil {
+			return Eligibility{}, err
+		}
 	}
 	b, err := settlement.RevertBlockers(ctx, tx, actor.CompanyID, invoiceID)
 	if err != nil {
