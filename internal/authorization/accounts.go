@@ -150,6 +150,29 @@ func (s *Service) ResetAccountPassword(ctx context.Context, a Actor, id int64, p
 	})
 }
 
+type AccountRow struct {
+	ID                    int64
+	Name, Email, RoleName string
+	Enabled               bool
+}
+
+func (s *Service) ListAccounts(ctx context.Context, a Actor) ([]AccountRow, error) {
+	p, err := s.Principal(ctx, a)
+	if err != nil {
+		return nil, err
+	}
+	if !p.Protected {
+		return nil, ErrForbidden
+	}
+	rows, err := s.reads(ctx).Query(ctx, `SELECT u.id,u.name,u.email,r.name,u.is_active
+ FROM users u JOIN authorization_roles r ON r.id=u.authorization_role_id
+ WHERE u.company_id=$1 ORDER BY u.name,u.id`, p.CompanyID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[AccountRow])
+}
+
 func (s *Service) AccountRoleNames(ctx context.Context, a Actor) (map[int64]string, error) {
 	p, err := s.Administrator(ctx, a)
 	if err != nil {

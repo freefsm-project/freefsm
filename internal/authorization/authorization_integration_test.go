@@ -98,7 +98,15 @@ func TestReviewedUpgradeBlocksUnresolvedMappingsAndPreservesFacts(t *testing.T) 
 	if err := svc.ApproveUser(ctx, authorization.Actor{UserID: 1002}, 1002, 1, ""); !errors.Is(err, authorization.ErrForbidden) {
 		t.Fatalf("nonadmin approved authority: %v", err)
 	}
-	if err := svc.Cutover(ctx, admin); !errors.Is(err, authorization.ErrConflict) {
+	currentSnapshot := func() string {
+		t.Helper()
+		review, err := svc.Review(ctx, admin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return review.Snapshot
+	}
+	if err := svc.Cutover(ctx, admin, currentSnapshot()); !errors.Is(err, authorization.ErrConflict) {
 		t.Fatalf("unresolved cutover: %v", err)
 	}
 	role, err := svc.SaveRole(ctx, admin, 0, "Reviewed empty role", nil)
@@ -114,13 +122,13 @@ func TestReviewedUpgradeBlocksUnresolvedMappingsAndPreservesFacts(t *testing.T) 
 	if _, err := svc.SaveRole(ctx, admin, role, "Changed since review", nil, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Cutover(ctx, admin); !errors.Is(err, authorization.ErrConflict) {
+	if err := svc.Cutover(ctx, admin, currentSnapshot()); !errors.Is(err, authorization.ErrConflict) {
 		t.Fatalf("stale grant review: %v", err)
 	}
 	if err := approveCurrent(ctx, svc, admin, 1002, role); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Cutover(ctx, admin); err != nil {
+	if err := svc.Cutover(ctx, admin, currentSnapshot()); err != nil {
 		t.Fatal(err)
 	}
 	// A new module instance represents restart: authority is database state,

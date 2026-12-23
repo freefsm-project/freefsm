@@ -99,7 +99,9 @@ func TestConversionQueuedGrantRevocationHTTP(t *testing.T) {
 			historyCheck(t, pool.QueryRow(ctx, `SELECT id FROM estimates`).Scan(&id))
 			path := fmt.Sprintf("/estimates/%d/convert", id)
 			convert := creditCommand{path, conversionReview(t, web, cookie, path)}
-			revoke := creditCommand{"/settings/authorization/assign", url.Values{"user_id": {fmt.Sprint(u.ID)}, "role_id": {fmt.Sprint(empty)}}}
+			revoke := creditCommand{"/settings/authorization/assign", url.Values{
+				"user_id": {fmt.Sprint(u.ID)}, "role_id": {fmt.Sprint(empty)}, "snapshot": {authorizationReviewHTTP(t, web, adminCookie).Snapshot},
+			}}
 			mixed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == revoke.path {
 					r.Header.Del("Cookie")

@@ -821,7 +821,8 @@ type UserRow struct {
 }
 
 type UserListData struct {
-	Users []UserRow
+	Users       []UserRow
+	LegacyRoles bool
 }
 
 type UserDetail struct {

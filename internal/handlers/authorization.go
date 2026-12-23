@@ -246,7 +246,7 @@ func (h authorizationHandler) Assign(w http.ResponseWriter, r *http.Request) {
 	if r.FormValue("review") == "true" {
 		err = h.svc.ApproveUser(r.Context(), authorizationActor(r), userID, roleID, r.FormValue("snapshot"))
 	} else {
-		err = h.svc.AssignUser(r.Context(), authorizationActor(r), userID, roleID)
+		err = h.svc.AssignReviewedUser(r.Context(), authorizationActor(r), userID, roleID, r.PostFormValue("snapshot"))
 	}
 	if err != nil {
 		authorizationError(w, r, err)
@@ -259,7 +259,7 @@ func (h authorizationHandler) Cutover(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Explicit confirmation required", 400)
 		return
 	}
-	if err := h.svc.Cutover(r.Context(), authorizationActor(r)); err != nil {
+	if err := h.svc.Cutover(r.Context(), authorizationActor(r), r.PostFormValue("snapshot")); err != nil {
 		authorizationError(w, r, err)
 		return
 	}

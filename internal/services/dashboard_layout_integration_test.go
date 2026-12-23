@@ -102,7 +102,11 @@ func TestDashboardLayoutGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	user := client.User.Create().SetCompanyID(company).SetEmail("assigned-dashboard@test").SetName("Assigned").SetPasswordHash("hash").SetRole("tech").SaveX(ctx)
-	if err := auth.AssignUser(ctx, authorization.Actor{UserID: admin}, user.ID, role); err != nil {
+	review, err := auth.Review(ctx, authorization.Actor{UserID: admin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := auth.AssignReviewedUser(ctx, authorization.Actor{UserID: admin}, user.ID, role, review.Snapshot); err != nil {
 		t.Fatal(err)
 	}
 	ctx = authorization.WithActor(context.Background(), auth, authorization.Actor{UserID: user.ID})

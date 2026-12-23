@@ -33,30 +33,31 @@ func NewUserHandler(svc *services.UserService, emailSvc *services.EmailService, 
 }
 
 func (h *UserHandler) List(w http.ResponseWriter, r *http.Request) {
-	users, err := h.svc.ListAll(r.Context())
-	if err != nil {
-		internalServerError(w, r, "list users", err)
-		return
-	}
-	roleNames := map[int64]string{}
-	if request, ok := authorization.FromContext(r.Context()); ok {
-		roleNames, err = request.Service.AccountRoleNames(r.Context(), request.Actor)
+	var rows []templates.UserRow
+	request, bound := authorization.FromContext(r.Context())
+	if bound {
+		accounts, err := request.Service.ListAccounts(r.Context(), request.Actor)
 		if err != nil {
 			authorizationError(w, r, err)
 			return
 		}
-	}
-	rows := make([]templates.UserRow, len(users))
-	for i, u := range users {
-		rows[i] = templates.UserRow{
-			ID: u.ID, Name: u.Name, Email: u.Email,
-			Role: u.Role, IsActive: u.IsActive,
+		for _, account := range accounts {
+			rows = append(rows, templates.UserRow{
+				ID: account.ID, Name: account.Name, Email: account.Email,
+				Role: account.RoleName, IsActive: account.Enabled,
+			})
 		}
-		if name, ok := roleNames[u.ID]; ok {
-			rows[i].Role = name
+	} else {
+		users, err := h.svc.ListAll(r.Context())
+		if err != nil {
+			internalServerError(w, r, "list users", err)
+			return
+		}
+		for _, u := range users {
+			rows = append(rows, userToRow(u))
 		}
 	}
-	templates.UsersIndex(templates.UserListData{Users: rows}).Render(r.Context(), w)
+	templates.UsersIndex(templates.UserListData{Users: rows, LegacyRoles: !bound}).Render(r.Context(), w)
 }
 
 func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {

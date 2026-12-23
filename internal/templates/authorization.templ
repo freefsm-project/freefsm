@@ -97,9 +97,19 @@ templ AuthorizationReview(p authorization.Review) {
 			<article>
 				<h3>{ user.Name }</h3>
 				<p>{ user.Email } — recorded legacy value: { user.LegacyRole }</p>
-				<p>Current or approved Role: { reviewedRoleName(p,user.RoleID) }</p>
-				if user.Reviewed {
-					<p>Current identity and Role grants reviewed.</p>
+				if user.Enabled {
+					<p>Account: Enabled</p>
+				} else {
+					<p>Account: Disabled</p>
+				}
+				if p.Ready {
+					<p>Current Role: { reviewedRoleName(p,user.RoleID) }</p>
+				} else if user.Reviewed {
+					<p>Approved Role: { reviewedRoleName(p,user.RoleID) }</p>
+				} else if user.RoleID != nil {
+					<p role="alert">Approval is stale. Review the account and Role grants again. Previous selection: { reviewedRoleName(p,user.RoleID) }</p>
+				} else {
+					<p>Not yet reviewed</p>
 				}
 				<form action="/settings/authorization/assign" method="post">
 					<input type="hidden" name="csrf_token" value={ csrfToken(ctx) }/>
@@ -124,6 +134,7 @@ templ AuthorizationReview(p authorization.Review) {
 		if !p.Ready {
 			<form action="/settings/authorization/cutover" method="post">
 				<input type="hidden" name="csrf_token" value={ csrfToken(ctx) }/>
+				<input type="hidden" name="snapshot" value={ p.Snapshot }/>
 				<label>Type APPROVE CUTOVER to activate the reviewed decisions<input name="confirmation" required autocomplete="off"/></label>
 				<button>Activate reviewed Customer authorization</button>
 			</form>

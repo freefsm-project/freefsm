@@ -147,7 +147,11 @@ func TestInvitationPre040UpgradePreservesRecordedEvidenceHTTP(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := auth.Cutover(ctx, actor); err != nil {
+	finalReview, err := auth.Review(ctx, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := auth.Cutover(ctx, actor, finalReview.Snapshot); err != nil {
 		t.Fatal(err)
 	}
 	cookie := sessionCookie(t, ctx, sessions, admin)
