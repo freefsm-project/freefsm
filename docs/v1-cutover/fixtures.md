@@ -1,6 +1,6 @@
 # Upgrade fixtures and restart gate (#111)
 
-**Blocked for contraction and release.** Baseline `28d2b88290040725a4fe26d4935db1f044bb75ad`.
+**Blocked for contraction and release.** Original baseline `28d2b88290040725a4fe26d4935db1f044bb75ad`.
 The [batch ledger](batches.md) describes what the code does. The evidence below
 is scoped to the named builds, sources and observations. A tag is a source for
 making a fixture; it is not a database snapshot, mapping approval or test result.
@@ -17,13 +17,20 @@ Equal frontiers can have different gaps, initializers, data and credentials.
 | v0.1.0, v0.2.0 | 033, 034 | 19 workflow definitions in original pre-044 controls. v0.2.0 has dashboard layouts without the later invoiced-status peer at 032. |
 | v0.3.0, v0.3.1, v0.3.2, v0.3.3, v0.3.4, v0.3.5, v0.3.6 | 036, 036, 037, 038, 039, 039, 039 | 20 definitions including Invoiced; separate reviewed workflow and access decisions required. |
 | v0.4.0, v0.4.1, v0.4.2, v0.4.3 | 039, 041, 041, 041 | Same 20-definition limitation. No positive witness for redirecting a referenced duplicate Status on those installations. |
-| v0.5.0, v0.5.1, v0.5.2, v0.5.3, v0.5.4 | 045, 046, 047, 048, 049 | Original host demo recipes failed on first Job (23514); separate previous-installed controls succeeded. Native v0.5.0 and v0.5.1 sources partial. |
+| v0.5.0, v0.5.1, v0.5.2, v0.5.3, v0.5.4 | 045, 046, 047, 048, 049 | Original host demo recipes failed on first Job (23514); separate previous-installed controls succeeded. A's native v0.5.0 and v0.5.1 sources were partial; later inherited-File cases passed. |
 | v0.5.5, v0.5.6, v0.5.7, v0.6.0, v0.7.0 | 051, 051, 051, 053, 053 | Paired direct controls; pending authorization is not post-cutover access. Rich v0.7.0 remains blocked as described below. |
 | v1.0.0-rc.1 (`e25e34cd7bda74d2264269419744f260dee2e85d`) | 126_list_state | Only published prerelease in this inventory. 170 up files; current tree adds 126_online_execution_fence, 127 and 128. No earlier stable v1 in inventory. Recheck releases and add every new source before qualification. |
 
 ### What was actually exercised
 
-* [Candidate A and revised guardian report](../v1-ticket-109-evidence.md):
+* [Integration and ticket builds](../v1-ticket-109-evidence.md#integration-and-ticket-builds):
+  `fe7dfa8` passed combined host checks. On each native OS, `5ccc1a0` had
+  10 direct upgrades to 173 entries and 13 pre-044 refusals without mappings.
+  Two upgrades used inherited Files after original producers failed. Separate
+  checks covered archive and conversion, negative preflight, RC1 cold rollback
+  and clean loaded stops. `fb79b37` covered Comment refusal and original
+  author and uploader preservation. Neither build qualifies `fe7dfa8` natively.
+* [Candidate A and revised guardian report](../v1-ticket-109-evidence.md#historical-evidence-candidate-a-and-guardian-builds):
   A's initial 39 host fixtures yielded 11 completions and 28 refusals (27 Asset,
   one workflow). Separate controls eventually exercised all 23 tags on host,
   Debian and FreeBSD, directly in both modes. Thirteen required fresh,
@@ -136,7 +143,7 @@ These are database preservation tests. The synthetic operations do not
 establish legacy request replay, old-product authentication, actual upload
 or download, production startup, or resolution of the blocked rich source.
 
-### Additional fixture coverage (outside the prior run)
+### Subsequent Activity and custom-field checks
 
 The shared synthetic source now follows v0.7.0's
 [`Convert`, `Revert`, `logActivity` and `Result`](https://github.com/freefsm-project/freefsm/blob/4d0a97ee316753214410502e98f88613edbf7adc/internal/conversion/conversion.go).
@@ -148,9 +155,12 @@ contains `SourceCustomFields` and `InvoiceCustomFields` with the same value
 and distinct definition IDs. The upgrade test compares both definitions,
 document values and complete receipts across migration and rerun. The fixture
 supplies these facts before migration. It establishes no pairing or missing
-history for an installed source. The earlier pass does not verify this extension.
+history for an installed source. A [later targeted run](https://github.com/freefsm-project/freefsm/issues/111#issuecomment-7902143848)
+passed the extension and ambiguous-link refusal. The [full run failed](https://github.com/freefsm-project/freefsm/issues/111#issuecomment-7906871662)
+building two historical initializers. [Requalification passed](https://github.com/freefsm-project/freefsm/issues/111#issuecomment-7912803733)
+after separating the installed settlement check from the versioned initializer.
 
-### Local Payment and Delivery parity case (#109)
+### Payment and Delivery parity
 
 [`TestHistoricalPaymentAndDeliveryMigrationModes`](../../cmd/freefsm/historical_payment_installation_test.go)
 builds the v0.7.0 (`4d0a97ee`) initializer and services offline from Git and
@@ -159,15 +169,23 @@ $25 and `Queue` records a Delivery with synthetic PDF bytes. No transport is
 configured. The unknown legacy sender must remain NULL, excluding dispatch.
 Independent dump copies exercise `-migrate` twice and ordinary startup twice.
 Each pass compares source settlement, receipt, Activity, outbox, event and
-selected Invoice/settings facts and checks migration history. This case
-excludes conversion, real PDF rendering, authenticated access, SMTP and native
-qualification. The test description records scope only.
+selected Invoice/settings facts and checks migration history.
+
+The [initial comparison](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-7921413755)
+failed in both modes. The corrected check verifies migration 085's numeric-to-text
+`tax_rate` change and unchanged decimal spelling. A memory guard interrupted
+the first full host run; the [rerun passed](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-7929651649).
+On `5ccc1a0`, [both native targets passed](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-7937410793)
+using a test-only overlay to invoke the cross-built producer with unchanged
+assertions and product binary. This case excludes conversion, real PDF
+rendering, authenticated access and SMTP.
 
 ## Next preservation checks
 
-* Exercise the same history through a prior product build. Include nonzero
-  settlement and queued Delivery with dispatch isolated for comparison.
-  Verify actual File retrieval and operation recovery under current grants.
+* Combine the separately exercised conversion, ownership, nonzero settlement
+  and queued Delivery histories in one prior-product installation. Isolate
+  dispatch and verify authenticated File retrieval and operation recovery
+  under current grants after approved cutover.
 * For qualification freeze exact source and candidate binaries, OS, PG,
   root/role and sanitized input manifests. Use newly provisioned synthetic
   installations with their own decisions. Never reuse a prior approval or

@@ -1,8 +1,41 @@
 # #109 — direct upgrades, rollback and bounded shutdown
 
-**Candidate A passed the corrected host suite. All 23 historical tags have direct explicit-migration and startup completions on the host and on each native target, Debian and FreeBSD.** The native total includes two partially populated sources per OS and 13 tags that originally refused without a reviewed workflow mapping. Both PostgreSQL 16.16 guests verified RC1 rollback and measured foreground shutdown controls. The **revised guardian build** passed four-load clean stops under systemd and rc.d; the FreeBSD supervisor separately exited 1. [Issue #109](https://github.com/freefsm-project/freefsm/issues/109) covers OPS-03, OPS-04, BAK-03, AUTH-05 and TEST-05 of [#18](https://github.com/freefsm-project/freefsm/issues/18).
+**Open at `fe7dfa8`.** Combined host checks passed. Native results below belong to separate development builds. [Issue #109](https://github.com/freefsm-project/freefsm/issues/109) covers OPS-03, OPS-04, BAK-03, AUTH-05 and TEST-05 of [#18](https://github.com/freefsm-project/freefsm/issues/18).
 
-## Candidate identity
+## Integration and ticket builds
+
+**[Combined host gate](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-7962964998) (`fe7dfa8`, AC 11).** `make lint` passed. With explicit disposable PostgreSQL test and installation admin URLs, the targeted race run passed 5 roots and 8 subtests with no test skips, including Payment/Delivery parity and Comment refusal. `make test` passed 2,139 roots and 5,725 subtests; 13 roots and no subtests skipped. Both runs had 22 packages passed, 49 skipped and zero failures. All 2,362 inputs and teardown were verified.
+
+### Native #109 evidence (`5ccc1a0`)
+
+Debian 13 and FreeBSD 14.5-RELEASE amd64, PostgreSQL 16.16. Counts are per OS. The [historical matrix](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-7938288848) used fresh sources without prior approvals, running explicit migration and ordinary startup twice on independent copies: **10 direct upgrades and 13 expected refusals**.
+
+| Tags | Result (AC 1–4, 10) |
+|---|---|
+| v0.1.0–v0.4.3 | All 13 refused before 044 pending workflow review. Admission stayed closed; captured rows, sequences, ledger and uploaded bytes were unchanged on retry. |
+| v0.5.0–v0.5.1 | Original producers failed at 47/48 ledger entries with one File; both modes skipped on those sources. The exact cause remains unconfirmed. Fresh cases ran each target binary on a stopped v0.1.0 predecessor and verified authenticated Job read, inherited File download and ownership before upgrade. Both passed; successor uploads remain unverified. |
+| v0.5.2–v0.7.0 | Eight sources with two linked Job Files each passed. |
+
+All ten upgrades reached 173 ledger entries without drift on rerun. Checks covered selected links, settings, numbers and counters, Time Entries, File metadata and bytes, and inherited ledger entries. Authorization remained pending without reviewed memberships or nonprotected grants.
+
+* [Focused checks](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-7937410793): 26/26 required results passed, including unsupported source, inadequate ownership, missing key, failed-step rollback and retry, closed admission, signals and foreground exits 0/130/143/124. The [Payment and Delivery case](v1-cutover/fixtures.md#payment-and-delivery-parity) used a cross-built v0.7.0 producer.
+* [Separate v0.7.0 archive case](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-7938823832): one root and six subtests passed. Both modes twice preserved an archived Estimate and unpaid Void Invoice 73000, hidden records, two conversion cycles, numbers 73001/73002 and next 73003, paired fields, three receipts and legacy reservations, four Activity rows and a transferred 44-byte File. Six mutations per pass were rejected. The earlier rich-v2 Asset refusal stands.
+* [Published RC1 cold rollback](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-7937132595) (AC 5): independent stopped-source copies passed repeated explicit migration, direct startup, selected facts, login and Customer reads. RC1 on a separate pre-upgrade copy lacked the candidate-only write. File evidence was a synthetic sentinel; encrypted product restore and service rollback were outside scope.
+* [Four-load clean stop and binary hashes](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-7936972265) (AC 6–7): one stop per OS under blocked Customer save, partial upload, SMTP wait and claimed export. Application/manager exit 0 upper bounds from manager invocation were 1.077/1.089 s on systemd and 0.576/0.578 s on rc.d (limits 30/35 s). FreeBSD supervisor separately exited 1. Acknowledged writes survived; blocked save left no change or receipt, partial upload was removed, export completed once and Delivery retried after lease expiry. No SMTP acceptance or exactly-once claim.
+
+### Native #111 ownership evidence (`fb79b37`)
+
+On the same platforms, [v0.7.0 ownership preservation](https://github.com/freefsm-project/freefsm/issues/111#issuecomment-7939346000) passed one root and six subtests per OS. Both modes twice preserved three Comments, including two on archived documents and one transferred with a File through Convert → Revert → Convert. The inactive original author, uploader and converter remained distinct. Five parent eligibility records and same-mode revisions were checked; no replies, removals, Comment receipts or File publications were invented.
+
+[Refusal and controls](https://github.com/freefsm-project/freefsm/issues/111#issuecomment-7939156393) passed five roots and four subtests per OS. A synthetic pre-125 cross-company Comment author caused both modes to refuse twice. Admission stayed closed, selected private values were absent from output, and the export sentinel, Comment and parent evidence, installed facts and ledger were unchanged.
+
+**Still open:** matched native integration runs, reviewed pre-044 upgrades, authenticated post-cutover decisions and File reads, forced and deadline manager outcomes, and destructive recovery before migrations, workers and access even with unsupported build metadata. Selected comparisons do not establish full cross-mode equality. Unsigned historical manifests and absent embedded VCS revisions limit provenance; release qualification remains open.
+
+## Historical evidence: Candidate A and guardian builds
+
+Candidate A passed the corrected host suite. All 23 historical tags completed both modes on host and each native target, including two partially populated native sources per OS and 13 tags requiring reviewed workflow mappings. These approvals apply only to the original fixtures.
+
+### Candidate identity
 
 Both suite gates recorded staged Git tree `e42bbc8add4560182edf55db3d4ebb8aeebeff0e`, based on `c16138577ad138a6462c8d9ccd5a37652e422dab`. A was built from that tree with Go 1.26.11, `CGO_ENABLED=0`, `-trimpath` and development metadata. The base commit alone does not identify A. This report is subsequent evidence, not a new binary freeze.
 
@@ -41,7 +74,7 @@ Both users signed in separately after migration and again after restart. After c
 
 Independent authorization review covered all 11 initial completions and the four additional positives. Eight initial pre-055 sources preserved the two identities with memberships unassigned; only the actual legacy Administrator could approve transition. The 189 protected grants matched an independent scope oracle; no nonprotected grants or reviewed activation were invented. Initial source comparators correctly retained their nonzero exits for missing reviewed decisions. Four paired positives separately matched the same pending-state oracle. Both untagged 075 histories preserved the 189 protected grants and the expected prerequisite changes; the PDF/Delivery fixture retained all 194 existing nonprotected grant tuples. Role audit identities can be generated independently across lanes; within each lane they survived rerun.
 
-The original PDF startup rerun **failed** strict comparison (two attempt counts changed; four events added). A separate three-copy control preserved both queued Deliveries and their original events across repeated explicit migrations and worker-gated startups. With dispatch enabled, the unchanged migration ledger accompanied one retry per Delivery and six new events. This demonstrates worker activity under ordinary startup; it does not turn the original comparison into a pass. Focused tests also exercised unsupported sources, missing/wrong credential keys, insufficient privileges and partial failure before traffic/worker admission. Native evidence for these cases is missing.
+The original PDF startup rerun **failed** strict comparison (two attempt counts changed; four events added). A separate three-copy control preserved both queued Deliveries and their original events across repeated explicit migrations and worker-gated startups. With dispatch enabled, the unchanged migration ledger accompanied one retry per Delivery and six new events. This demonstrates worker activity under ordinary startup; it does not turn the original comparison into a pass. Focused tests also exercised unsupported sources, missing/wrong credential keys, insufficient privileges and partial failure before traffic/worker admission. Native evidence for these cases is missing for A. The later `5ccc1a0` checks covered the missing key; wrong-key native coverage remains unconfirmed.
 
 The private 39-fixture index SHA-256 is `ca0e319a25b022d8e2e716af9a1152eef3be5006558617f9a7ee081831eecb90`; the separate 17-control index is `80b374a2be71b40a2c9ecb2a66f804cd7c30319d999bfbdbc0a25e61675dde65`; the 13 workflow inventories are `1d901589a409877b0df08822103d06fc5109680e59b6cc492f0fdaa854735dcb`. The historical inventory of **126 randomly named fixture databases and 124 restricted login owners** was preserved. None of those owners had superuser, database-creation or role-creation authority. The corrected suite used a new disposable cluster.
 
