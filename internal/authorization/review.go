@@ -23,6 +23,7 @@ type ReviewUser struct {
 	ID         int64     `json:"id"`
 	Name       string    `json:"name"`
 	Email      string    `json:"email"`
+	Enabled    bool      `json:"enabled"`
 	LegacyRole string    `json:"legacy_role"`
 	RoleID     *int64    `json:"role_id"`
 	Reviewed   bool      `json:"reviewed"`
@@ -104,14 +105,19 @@ func loadReview(ctx context.Context, q queryer, p Principal) (Review, error) {
 			}
 		}
 	}
-	rows, err = q.Query(ctx, `SELECT u.id,u.name,u.email,u.role,CASE WHEN s.ready THEN u.authorization_role_id ELSE v.role_id END,coalesce(v.user_revision=u.updated_at AND v.role_revision=r.revision,false),u.updated_at FROM users u CROSS JOIN authorization_state s LEFT JOIN authorization_reviews v ON v.user_id=u.id LEFT JOIN authorization_roles r ON r.id=v.role_id ORDER BY u.id`)
+	rows, err = q.Query(ctx, `SELECT u.id,u.name,u.email,u.is_active,u.role,
+ CASE WHEN s.ready THEN u.authorization_role_id ELSE v.role_id END,
+ coalesce(v.user_revision=u.updated_at AND v.role_revision=r.revision,false),u.updated_at
+ FROM users u CROSS JOIN authorization_state s
+ LEFT JOIN authorization_reviews v ON v.user_id=u.id
+ LEFT JOIN authorization_roles r ON r.id=v.role_id ORDER BY u.id`)
 	if err != nil {
 		return result, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var u ReviewUser
-		if err := rows.Scan(&u.ID, &u.Name, &u.Email, &u.LegacyRole, &u.RoleID, &u.Reviewed, &u.Revision); err != nil {
+		if err := rows.Scan(&u.ID, &u.Name, &u.Email, &u.Enabled, &u.LegacyRole, &u.RoleID, &u.Reviewed, &u.Revision); err != nil {
 			return result, err
 		}
 		result.Users = append(result.Users, u)
@@ -159,7 +165,7 @@ func (s *Service) ApproveUser(ctx context.Context, a Actor, userID, roleID int64
 		return audit(ctx, tx, a, p, "cutover.user.approve", Sealed, "user", userID, map[string]int64{"role_id": roleID})
 	})
 }
-func (s *Service) Cutover(ctx context.Context, a Actor) error {
+func (s *Service) Cutover(ctx context.Context, a Actor, reviewedSnapshot string) error {
 	return s.transaction(ctx, a, true, func(tx pgx.Tx, p Principal) error {
 		if !p.Protected {
 			return ErrForbidden
@@ -167,23 +173,19 @@ func (s *Service) Cutover(ctx context.Context, a Actor) error {
 		if p.Ready {
 			return ErrConflict
 		}
-		var unresolved bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users u LEFT JOIN authorization_reviews v ON v.user_id=u.id LEFT JOIN authorization_roles r ON r.id=v.role_id WHERE v.user_id IS NULL OR v.user_revision<>u.updated_at OR v.role_revision<>r.revision)`).Scan(&unresolved); err != nil {
-			return err
-		}
-		if unresolved {
-			return ErrConflict
-		}
 		review, err := loadReview(ctx, tx, p)
 		if err != nil {
 			return err
+		}
+		if review.Snapshot != reviewedSnapshot {
+			return ErrConflict
 		}
 		invalid := map[int64]bool{}
 		for _, role := range review.Roles {
 			invalid[role.ID] = role.GrantError != ""
 		}
 		for _, user := range review.Users {
-			if user.RoleID == nil || invalid[*user.RoleID] {
+			if !user.Reviewed || user.RoleID == nil || invalid[*user.RoleID] {
 				return ErrConflict
 			}
 		}
@@ -196,21 +198,50 @@ func (s *Service) Cutover(ctx context.Context, a Actor) error {
 		return audit(ctx, tx, a, p, "cutover.commit", Sealed, "instance", 1, nil)
 	})
 }
-func (s *Service) AssignUser(ctx context.Context, a Actor, userID, roleID int64) error {
+
+// AssignReviewedUser binds a ready installation's membership change to the
+// identities, memberships and grants displayed before submission.
+func (s *Service) AssignReviewedUser(ctx context.Context, a Actor, userID, roleID int64, reviewedSnapshot string) error {
 	return s.transaction(ctx, a, false, func(tx pgx.Tx, p Principal) error {
 		if !p.Protected {
 			return ErrForbidden
 		}
-		tag, err := tx.Exec(ctx, `UPDATE users SET authorization_role_id=$2 WHERE id=$1`, userID, roleID)
+		if reviewedSnapshot == "" {
+			return ErrConflict
+		}
+		review, err := loadReview(ctx, tx, p)
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() != 1 {
-			return ErrNotFound
+		if review.Snapshot != reviewedSnapshot {
+			return ErrConflict
 		}
-		return audit(ctx, tx, a, p, "user.role.assign", Sealed, "user", userID, map[string]int64{"role_id": roleID})
+		return assignUser(ctx, tx, a, p, userID, roleID)
 	})
 }
+
+// AssignUser supports direct fixture setup without an interactive review.
+// Bound requests and session actors must use AssignReviewedUser.
+func (s *Service) AssignUser(ctx context.Context, a Actor, userID, roleID int64) error {
+	return s.transaction(ctx, a, false, func(tx pgx.Tx, p Principal) error {
+		if _, bound := FromContext(ctx); bound || a.SessionHash != "" || !p.Protected {
+			return ErrForbidden
+		}
+		return assignUser(ctx, tx, a, p, userID, roleID)
+	})
+}
+
+func assignUser(ctx context.Context, tx pgx.Tx, a Actor, p Principal, userID, roleID int64) error {
+	tag, err := tx.Exec(ctx, `UPDATE users SET authorization_role_id=$2 WHERE id=$1`, userID, roleID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrNotFound
+	}
+	return audit(ctx, tx, a, p, "user.role.assign", Sealed, "user", userID, map[string]int64{"role_id": roleID})
+}
+
 func (s *Service) SetEnabled(ctx context.Context, a Actor, userID int64, enabled bool) error {
 	return s.transact(ctx, a, false, userID == a.UserID && !enabled, func(tx pgx.Tx, p Principal) error {
 		if !p.Protected {

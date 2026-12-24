@@ -961,7 +961,11 @@ func recoveryCutoverFixture(t *testing.T, binary string, env []string, db *pgx.C
 			t.Fatal(err)
 		}
 	}
-	if err := svc.Cutover(ctx, actor); err != nil {
+	finalReview, err := svc.Review(ctx, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Cutover(ctx, actor, finalReview.Snapshot); err != nil {
 		t.Fatal(err)
 	}
 	assertDenied()

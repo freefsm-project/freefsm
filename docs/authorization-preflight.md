@@ -78,20 +78,25 @@ inventory fingerprint is evidence, not authority. After migration:
 
 1. An existing authenticated Product Administrator opens **Authorization
    review**. Migration records the identities that had the actual legacy
-   Administrator discriminator. This is the only transitional use of that
-   discriminator: those identities can review/approve, but cannot use the
-   ordinary sealed administration editors until cutover.
+   Administrator discriminator. While cutover is pending,
+   `internal/authorization/authorization.go:principal` requires both the user ID
+   frozen in `authorization_legacy_approvers` by migration 055 and the current
+   `admin` value for transitional review. A later `admin` insert cannot qualify.
+   Ordinary sealed administration editors remain unavailable until cutover.
 2. Create or edit explicit Role grant sets. Existing-installation Dispatcher
    and Technician templates have **no grants**. Empty grants (`[]`) are valid.
    No legacy label is translated into permissions or membership automatically.
 3. Explicitly select and approve a new Role for **each user**, including the
-   reviewer. The page shows the Role's grants and binds approval to a consistent
-   review snapshot. Changes to identities or grants invalidate stale approvals.
+   reviewer. Check each account’s enabled state and the selected Role’s grants.
+   Each approval binds to the displayed review snapshot. Review and approve
+   stale decisions again after account or Role changes.
 4. Select at least one enabled, authenticatable user for the protected
    Administrator Role. Type `APPROVE CUTOVER` and activate the reviewed decisions.
-   Missing/stale decisions or loss of the last authenticatable Administrator
-   reject the entire cutover. User IDs, legacy discriminator strings, Customer
-   IDs, links, and recorded fields remain intact.
+   Activation checks the displayed snapshot again in the cutover transaction.
+   If another review replaces a decision, reload and check the new decisions
+   before confirming. Missing or stale approvals and loss of the last
+   authenticatable Administrator also block cutover. User IDs, legacy
+   discriminator strings, Customer IDs, links, and recorded fields remain intact.
 5. After activation, only protected Role identity authorizes sealed editors.
    The transitional approver list no longer grants anything. Membership and
    effective permissions survive process restart without reseeding.
@@ -103,18 +108,42 @@ flow cannot create an operator account or bypass product authentication.
 ## Fresh installations and Role management
 
 Fresh installations receive the canonical Administrator, Dispatcher and
-Technician grant sets. The uninitialized first Administrator bootstrap is the
-only automatic protected membership. Subsequent users start in an empty-grant
-Role; assign their Role explicitly in Authorization. If all empty-grant Roles
-have been removed, create one before adding a user. Existing installations
-never receive fresh-install nonprotected defaults.
+Technician grant sets. Existing installations never receive fresh-install
+nonprotected defaults. When creating a user, select a Role explicitly. Choose
+an empty-grant Role for no permissions; create one first if needed.
 
 The protected Role identity/name/grants cannot be renamed, removed or weakened.
 New catalog permissions automatically reach only protected Administrator, at
 their broadest valid scope. Other Roles may be renamed or atomically removed
 with explicit replacement of assigned users. Role edits use expected revisions;
-stale editors cannot restore concurrently revoked grants. Legacy user forms no
-longer offer authority assignment; direct changes to `users.role` are rejected.
+stale editors cannot restore concurrently revoked grants. Change membership
+through Authorization. The assignment form submits the displayed snapshot.
+If an account, membership or Role changes before submission, reload and
+review the current grants before assigning. Direct changes to `users.role`
+are rejected.
+
+### Account consumers at `641f96f`
+
+Source paths below are relative to `internal/`.
+
+- **First account:** `handlers/setup.go` locks and rechecks that `users` is
+  empty, inserts `admin` without a Role ID and reads back the ID for audit.
+  Migration 055's `authorization_user_guard` assigns protected ID 1 only for
+  that first `admin` insert on a ready, fresh installation. Other ready writes
+  missing a Role ID require an available nonprotected empty-grant Role.
+- **Registered `/users`:** `handlers/router.go` binds authorization.
+  `templates/users_form.templ` renders `RoleOptions` as `role_id` on creation;
+  it ignores the legacy `Roles` list supplied by `handlers/users.go`. Manual
+  and invited creation (`services/{user,invitation}.go`) pass the selected ID
+  to `authorization/accounts.go`, which stores `tech` regardless of selection.
+  Identity edits reject both `role` and `role_id` before `EditIdentity`.
+- **Without bound authorization:** `UserService.Create` and the handler's
+  fallback to `UserService.Update` still use Ent `SetRole`. The database guard
+  rejects discriminator changes. `InvitationService.CreateAccount` refuses
+  unbound calls.
+- **Field display:** A newly created protected Administrator can therefore
+  see `tech` in `/me` (`api/v1/auth.go:makeUserDTO`). Keep this display value
+  out of mapping decisions; see the [API identity contract](v1-cutover/authorization.md#legacy-role-consumers-at-fe7dfa8).
 
 The editor accepts a JSON array of closed catalog entries, for example:
 

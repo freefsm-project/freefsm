@@ -9,10 +9,26 @@ import (
 	"github.com/freefsm-project/freefsm/internal/ent"
 	"github.com/freefsm-project/freefsm/internal/ent/status"
 	"github.com/freefsm-project/freefsm/internal/ent/statusworkflow"
-	"github.com/freefsm-project/freefsm/internal/ent/user"
 )
 
 func Seed(ctx context.Context, client *ent.Client) error {
+	tx, err := client.Tx(ctx)
+	if err != nil {
+		return fmt.Errorf("begin demo seed: %w", err)
+	}
+	defer tx.Rollback()
+	// Serialize seed attempts and hold membership stable through the last Time Entry.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(190019)`); err != nil {
+		return fmt.Errorf("lock seed authorization: %w", err)
+	}
+	if err := seedDemo(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func seedDemo(ctx context.Context, tx *ent.Tx) error {
+	client := tx.Client()
 	settings, err := client.CompanySettings.Query().First(ctx)
 	if err != nil || settings.CompanyID == nil || *settings.CompanyID <= 0 {
 		return fmt.Errorf("seed requires company-owned settings")
@@ -26,12 +42,19 @@ func Seed(ctx context.Context, client *ent.Client) error {
 	if count > 0 {
 		return fmt.Errorf("database already has %d customer(s); seeding skipped", count)
 	}
-	seedUser, err := client.User.Query().
-		Where(user.CompanyIDEQ(companyID), user.RoleEQ("admin"), user.IsActiveEQ(true)).
-		Order(ent.Asc(user.FieldID)).
-		First(ctx)
-	if err != nil {
-		return fmt.Errorf("resolve company admin for seed time entries: %w", err)
+	var ready bool
+	if err := tx.QueryRow(ctx, `SELECT ready FROM authorization_state FOR SHARE`).Scan(&ready); err != nil {
+		return fmt.Errorf("check seed authorization: %w", err)
+	}
+	if !ready {
+		return fmt.Errorf("seeding requires completed authorization review")
+	}
+	var seedUserID int64
+	if err := tx.QueryRow(ctx, `SELECT u.id FROM users u
+		JOIN authorization_roles r ON r.id=u.authorization_role_id
+		WHERE u.company_id=$1 AND u.is_active AND r.protected
+		ORDER BY u.id LIMIT 1`, companyID).Scan(&seedUserID); err != nil {
+		return fmt.Errorf("resolve enabled protected Administrator for company seed time entries: %w", err)
 	}
 
 	const (
@@ -395,7 +418,7 @@ func Seed(ctx context.Context, client *ent.Client) error {
 		clockOut := clockIn.Add(7*time.Hour + 30*time.Minute)
 		_, err := client.TimeEntry.Create().
 			SetCompanyID(companyID).
-			SetUserID(seedUser.ID).
+			SetUserID(seedUserID).
 			SetClockIn(clockIn).
 			SetClockOut(clockOut).
 			SetNotes(fmt.Sprintf("Routine maintenance day %d", i+1)).

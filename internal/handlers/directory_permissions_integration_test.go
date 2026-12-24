@@ -186,6 +186,43 @@ func TestRoleEditorUsesClosedCatalogThroughProductionHTTP(t *testing.T) {
 	accountPost(t, router, cookie, "/settings/authorization/roles", url.Values{"name": {"Empty allowed"}, "catalog_form": {"true"}}, 303)
 }
 
+func TestReadyRoleAssignmentRejectsGrantsChangedAfterReviewHTTP(t *testing.T) {
+	_, client, router, sessions, company, admin := permissionHTTPFixture(t)
+	ctx := context.Background()
+	user := client.User.Create().SetCompanyID(company).SetName("Recipient").SetEmail("recipient@test").SetPasswordHash("hash").SetRole("tech").SaveX(ctx)
+	recipient := sessionCookie(t, ctx, sessions, user.ID)
+	reviewer := sessionCookie(t, ctx, sessions, admin)
+	editor := sessionCookie(t, ctx, sessions, admin)
+	const roles = "/settings/authorization/roles"
+	const assign = "/settings/authorization/assign"
+	const name = "Reviewed empty Role"
+	accountPost(t, router, reviewer, roles, url.Values{"name": {name}, "catalog_form": {"true"}}, 303)
+	shown := authorizationReviewHTTP(t, router, reviewer)
+	var selected authorization.Role
+	for _, role := range shown.Roles {
+		if role.Name == name {
+			selected = role
+		}
+	}
+	if !shown.Ready || selected.ID == 0 || len(selected.Grants) != 0 {
+		t.Fatal("expected an empty Role on a ready installation")
+	}
+	expectStatus(t, router, recipient, "GET", "/directory", 403)
+	roleID := fmt.Sprint(selected.ID)
+	accountPost(t, router, editor, roles, url.Values{
+		"role_id": {roleID}, "role_revision": {fmt.Sprint(selected.Revision)}, "name": {name},
+		"catalog_form": {"true"}, "grant": {"directory.view:A"},
+	}, 303)
+	decision := url.Values{"user_id": {fmt.Sprint(user.ID)}, "role_id": {roleID}, "snapshot": {shown.Snapshot}}
+	accountPost(t, router, reviewer, assign, decision, 409)
+	decision.Del("snapshot")
+	accountPost(t, router, reviewer, assign, decision, 409)
+	expectStatus(t, router, recipient, "GET", "/directory", 403)
+	decision.Set("snapshot", authorizationReviewHTTP(t, router, reviewer).Snapshot)
+	accountPost(t, router, reviewer, assign, decision, 303)
+	expectStatus(t, router, recipient, "GET", "/directory", 200)
+}
+
 func TestSealedUserCreationChoosesExplicitRoleAndResetRevokesSessions(t *testing.T) {
 	pool, _, router, sessions, _, admin := permissionHTTPFixture(t)
 	ctx := context.Background()

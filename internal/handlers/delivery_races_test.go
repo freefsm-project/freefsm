@@ -68,7 +68,9 @@ func TestDeliveryObservedQueueMutationOrderHTTP(t *testing.T) {
 					user := client.User.Create().SetCompanyID(company).SetEmail("race-sender@test").SetName("Sender").SetPasswordHash("hash").SetRole("tech").SaveX(ctx)
 					historyCheck(t, auth.AssignUser(ctx, actor, user.ID, role))
 					cookie = sessionCookie(t, ctx, sessions, user.ID)
-					mutation = creditCommand{"/settings/authorization/assign", url.Values{"user_id": {fmt.Sprint(user.ID)}, "role_id": {fmt.Sprint(empty)}}}
+					mutation = creditCommand{"/settings/authorization/assign", url.Values{
+						"user_id": {fmt.Sprint(user.ID)}, "role_id": {fmt.Sprint(empty)}, "snapshot": {authorizationReviewHTTP(t, web, adminCookie).Snapshot},
+					}}
 					barrierEvent = "UPDATE OF authorization_role_id ON users"
 				}
 				mixed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

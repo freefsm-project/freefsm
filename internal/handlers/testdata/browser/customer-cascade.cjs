@@ -21,8 +21,10 @@ const {chromium} = require('playwright-core');
   assert.match(await page.locator('.page-body').innerText(),/New reviewed child/);
   await office.goto(`${base}/settings/authorization`);
   const response=await office.evaluate(async({user,denied})=>{
-   const csrf=document.querySelector('[name=csrf_token]').value;
-   return (await fetch('/settings/authorization/assign',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({user_id:user,role_id:denied,csrf_token:csrf})})).status;
+   const form=document.querySelector(`form[action="/settings/authorization/assign"]:has([name=user_id][value="${user}"])`);
+   const body=new URLSearchParams(new FormData(form));
+   body.set('role_id',denied);
+   return (await fetch(form.action,{method:'POST',body})).status;
   },{user,denied});assert.equal(response,200);
   const deniedResponse=page.waitForResponse(r=>r.url()===path+'/delete'&&r.request().method()==='POST');
   await page.getByRole('button',{name:'Confirm archive',exact:true}).click();assert.equal((await deniedResponse).status(),403);

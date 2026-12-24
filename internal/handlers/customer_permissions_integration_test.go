@@ -159,6 +159,23 @@ func permissionHTTPFixtureDatabase(t *testing.T, dsn, schema string, migrations 
 	return pool, client, router, sessions, company, admin
 }
 
+func authorizationReviewHTTP(t *testing.T, router http.Handler, cookie *http.Cookie) authorization.Review {
+	t.Helper()
+	get := httptest.NewRequest("GET", "/settings/authorization", nil)
+	get.AddCookie(cookie)
+	get.Header.Set("Accept", "application/json")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, get)
+	var review authorization.Review
+	if err := json.Unmarshal(response.Body.Bytes(), &review); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != 200 || review.Snapshot == "" {
+		t.Fatalf("expected review snapshot, status=%d", response.Code)
+	}
+	return review
+}
+
 func TestAdministratorReviewedCutoverThroughProductionHTTP(t *testing.T) {
 	pool, _, router, sessions, _, admin := permissionHTTPFixture(t, true)
 	ctx := context.Background()
@@ -184,37 +201,45 @@ func TestAdministratorReviewedCutoverThroughProductionHTTP(t *testing.T) {
 	expectStatus(t, router, adminCookie, "GET", "/users", 403)
 	body := requestBody(t, router, adminCookie, "GET", "/settings/authorization", 200)
 	assertContains(t, body, "pending explicit Administrator review")
+	reviewSnapshot := func(cookie *http.Cookie) string {
+		t.Helper()
+		return authorizationReviewHTTP(t, router, cookie).Snapshot
+	}
 	post := func(cookie *http.Cookie, path string, values url.Values, want int) {
 		t.Helper()
 		if values.Get("review") == "true" {
-			get := httptest.NewRequest("GET", "/settings/authorization", nil)
-			get.AddCookie(cookie)
-			get.Header.Set("Accept", "application/json")
-			response := httptest.NewRecorder()
-			router.ServeHTTP(response, get)
-			var review authorization.Review
-			if err := json.Unmarshal(response.Body.Bytes(), &review); err != nil {
-				t.Fatal(err)
-			}
-			values.Set("snapshot", review.Snapshot)
+			values.Set("snapshot", reviewSnapshot(cookie))
 		}
-		r := httptest.NewRequest("POST", path, strings.NewReader(values.Encode()))
-		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		r.AddCookie(cookie)
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, r)
-		if w.Code != want {
-			t.Fatalf("POST %s status=%d want=%d body=%s", path, w.Code, want, w.Body.String())
-		}
+		accountPost(t, router, cookie, path, values, want)
+	}
+	cutover := func(snapshot string, want int) {
+		t.Helper()
+		post(adminCookie, "/settings/authorization/cutover", url.Values{"confirmation": {"APPROVE CUTOVER"}, "snapshot": {snapshot}}, want)
 	}
 	post(otherCookie, "/settings/authorization/roles", url.Values{"name": {"Minted"}, "grants": {"[]"}}, 403)
 	post(adminCookie, "/settings/authorization/roles", url.Values{"name": {"Malformed target"}, "grants": {"[]"}, "role_id": {"not-a-role"}}, 400)
-	post(adminCookie, "/settings/authorization/cutover", url.Values{"confirmation": {"APPROVE CUTOVER"}}, 409)
+	cutover(reviewSnapshot(adminCookie), 409)
 	post(adminCookie, "/settings/authorization/assign", url.Values{"user_id": {fmt.Sprint(admin)}, "role_id": {"1"}, "review": {"true"}}, 303)
+	cutover(reviewSnapshot(adminCookie), 409)
+	// A second review replaces a valid Technician decision with a valid Dispatcher
+	// decision while the first complete review is still open.
+	post(adminCookie, "/settings/authorization/assign", url.Values{"user_id": {fmt.Sprint(other)}, "role_id": {"3"}, "review": {"true"}}, 303)
+	shown := reviewSnapshot(adminCookie)
+	secondSession := sessionCookie(t, ctx, sessions, admin)
+	post(secondSession, "/settings/authorization/assign", url.Values{"user_id": {fmt.Sprint(other)}, "role_id": {"2"}, "review": {"true"}}, 303)
+	cutover(shown, 409)
+	expectStatus(t, router, adminCookie, "GET", "/customers", 503)
 	post(adminCookie, "/settings/authorization/cutover", url.Values{"confirmation": {"APPROVE CUTOVER"}}, 409)
 	// Existing Dispatcher receives explicitly reviewed empty grants, not defaults.
-	post(adminCookie, "/settings/authorization/assign", url.Values{"user_id": {fmt.Sprint(other)}, "role_id": {"2"}, "review": {"true"}}, 303)
-	post(adminCookie, "/settings/authorization/cutover", url.Values{"confirmation": {"APPROVE CUTOVER"}}, 303)
+	current := reviewSnapshot(adminCookie)
+	body = requestBody(t, router, adminCookie, "GET", "/settings/authorization", 200)
+	_, form, found := strings.Cut(body, `action="/settings/authorization/cutover"`)
+	if !found {
+		t.Fatal("missing activation form")
+	}
+	form, _, _ = strings.Cut(form, "</form>")
+	assertContains(t, form, `name="snapshot" value="`+current+`"`)
+	cutover(current, 303)
 	expectStatus(t, router, adminCookie, "GET", "/customers", 200)
 	expectStatus(t, router, otherCookie, "GET", "/customers", 403)
 	expectStatus(t, router, otherCookie, "POST", fmt.Sprintf("/users/%d?role=admin", other), 403)
@@ -246,6 +271,56 @@ func TestAdministratorReviewedCutoverThroughProductionHTTP(t *testing.T) {
 	post(adminCookie, "/settings/authorization/roles", url.Values{"name": {"Cannot mint authority"}, "grants": {"[]"}}, 403)
 	expectStatus(t, router, otherCookie, "GET", "/settings/authorization", 200)
 	expectStatus(t, router, otherCookie, "GET", "/activity?type=instance", 200)
+}
+
+func TestAuthorizationReviewShowsDisabledAccountAndStaleApprovalHTTP(t *testing.T) {
+	pool, _, router, sessions, _, admin := permissionHTTPFixture(t, true)
+	ctx := context.Background()
+	cookie := sessionCookie(t, ctx, sessions, admin)
+	path := "/settings/authorization"
+	before := authorizationReviewHTTP(t, router, cookie)
+	if len(before.Users) != 2 || !before.Users[1].Enabled || before.Users[1].Email != "legacy@test" {
+		t.Fatal("expected enabled legacy account")
+	}
+	id := before.Users[1].ID
+	accountPost(t, router, cookie, path+"/assign", url.Values{
+		"user_id": {fmt.Sprint(id)}, "role_id": {"3"}, "review": {"true"}, "snapshot": {before.Snapshot},
+	}, 303)
+	assertContains(t, requestBody(t, router, cookie, "GET", path, 200), "Approved Role: Technician")
+	if _, err := pool.Exec(ctx, `UPDATE users SET is_active=false WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	after := authorizationReviewHTTP(t, router, cookie)
+	if len(after.Users) != 2 || after.Users[1].Enabled || after.Users[1].Reviewed {
+		t.Fatal("disabled account still enabled or reviewed")
+	}
+	body := requestBody(t, router, cookie, "GET", path, 200)
+	assertContains(t, body, "Account: Enabled")
+	assertContains(t, body, "Account: Disabled")
+	assertContains(t, body, "Approval is stale")
+	assertContains(t, body, "Previous selection: Technician")
+	assertNotContains(t, body, "Approved Role: Technician")
+}
+
+func TestAccountListShowsCurrentCompanyRolesHTTP(t *testing.T) {
+	pool, client, router, sessions, company, admin := permissionHTTPFixture(t)
+	ctx := context.Background()
+	cookie := sessionCookie(t, ctx, sessions, admin)
+	user := client.User.Create().SetCompanyID(company).SetName("Local").SetEmail("local@test").SetPasswordHash("hash").SetRole("tech").SaveX(ctx)
+	var otherCompany int64
+	if err := pool.QueryRow(ctx, `INSERT INTO companies(name,slug) VALUES('Other','other') RETURNING id`).Scan(&otherCompany); err != nil {
+		t.Fatal(err)
+	}
+	client.User.Create().SetCompanyID(otherCompany).SetName("Elsewhere").SetEmail("elsewhere@test").SetPasswordHash("hash").SetRole("dispatcher").SaveX(ctx)
+	accountPost(t, router, cookie, "/settings/authorization/assign", url.Values{
+		"user_id": {fmt.Sprint(user.ID)}, "role_id": {"2"}, "snapshot": {authorizationReviewHTTP(t, router, cookie).Snapshot},
+	}, 303)
+	body := requestBody(t, router, cookie, "GET", "/users", 200)
+	assertContains(t, body, "<th>Current Role</th>")
+	assertContains(t, body, "local@test")
+	assertContains(t, body, "<mark>Dispatcher</mark>")
+	assertNotContains(t, body, "<mark>tech</mark>")
+	assertNotContains(t, body, "elsewhere@test")
 }
 
 func TestCustomerPermissionsPersistedBrowser(t *testing.T) {
