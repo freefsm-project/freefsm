@@ -682,13 +682,18 @@ func postInstallationForm(t *testing.T, client *http.Client, base, path string, 
 	if len(target) > 0 {
 		path = target[0]
 	}
+	return submitInstallationForm(t, client, base, path, values)
+}
+
+func submitInstallationForm(t *testing.T, client *http.Client, base, path string, values url.Values) *http.Response {
+	t.Helper()
 	req, err := http.NewRequest("POST", base+path, strings.NewReader(values.Encode()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Origin", base)
-	res, err = client.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

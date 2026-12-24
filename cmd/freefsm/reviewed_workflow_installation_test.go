@@ -104,10 +104,7 @@ func TestReviewedWorkflowMigrationModes(t *testing.T) {
 	ctx := context.Background()
 	// Synthetic 043 source. The hidden marker exercises reference replacement,
 	// without claiming an old product performed a conversion.
-	if _, err := source.Exec(ctx, `INSERT INTO users(id,company_id,name,email,password_hash,role)
-		SELECT 10901,id,'Legacy administrator','review@example.test',$1,'admin' FROM companies`, recoveryOldHash); err != nil {
-		t.Fatal(err)
-	}
+	seedReviewedAccounts(t, source)
 	if _, err := source.Exec(ctx, `INSERT INTO customers(id,company_id,display_name) SELECT 10902,id,'Original customer' FROM companies;
 		INSERT INTO statuses(id,company_id,workflow_id,name,sort_order)
 		SELECT 10903,company_id,id,'Payment complete',9 FROM status_workflows WHERE object_type='invoice';
@@ -121,7 +118,10 @@ func TestReviewedWorkflowMigrationModes(t *testing.T) {
 		UPDATE company_settings SET next_invoice_number=103`); err != nil {
 		t.Fatal(err)
 	}
+	sourceFile := seedReviewedFile(t, source, env)
 	const facts = `SELECT jsonb_build_array(
+		(SELECT jsonb_agg(jsonb_build_array(id,company_id,object_type,object_id,original_name,stored_name,
+			mime_type,file_size,uploaded_by,created_at) ORDER BY id) FROM files),
 		(SELECT jsonb_agg(jsonb_build_array(id,company_id,customer_id,invoice_number,title,line_items,
 			settlement_state,deleted_at,conversion_hidden_at,created_at,updated_at) ORDER BY id) FROM invoices),
 		(SELECT jsonb_agg(jsonb_build_array(id,company_id,actor_id,object_type,object_id,action,metadata,created_at)
@@ -167,6 +167,7 @@ func TestReviewedWorkflowMigrationModes(t *testing.T) {
 			if out, err := exec.Command("pg_restore", "--exit-on-error", "--no-owner", "--no-privileges", "--dbname", db.Config().ConnString(), archive).CombinedOutput(); err != nil {
 				t.Fatalf("restore source: %v: %s", err, out)
 			}
+			cloneReviewedFile(t, db, env, sourceFile)
 			if !bytes.Equal(exportWorkflowInventory(t, binary, env), inventory) || migrationSnapshot(t, db, original) != "true" ||
 				migrationSnapshot(t, db, facts) != before || migrationSnapshot(t, db, migrationLedger) != ledger {
 				t.Fatal("clone differs from reviewed source")
@@ -185,7 +186,7 @@ func TestReviewedWorkflowMigrationModes(t *testing.T) {
 					t.Fatalf("migration pass %d: %v: %s", pass, err, out)
 				}
 				if migrationSnapshot(t, db, facts) != before {
-					t.Fatal("changed Invoice, Activity or number counter")
+					t.Fatal("changed File, Invoice, Activity or number counter")
 				}
 				const redirected = `SELECT (count(*)=2 AND bool_and(i.status_id=7 AND s.category_key='invoice:sent')
 					AND NOT EXISTS (SELECT FROM statuses WHERE id=10903)
@@ -211,6 +212,7 @@ func TestReviewedWorkflowMigrationModes(t *testing.T) {
 				}
 				const pending = `SELECT (NOT ready AND NOT fresh_install
 					AND EXISTS (SELECT FROM users WHERE id=10901 AND role='admin' AND authorization_role_id IS NULL)
+					AND (SELECT count(*)=3 AND count(authorization_role_id)=0 FROM users)
 					AND NOT EXISTS (SELECT FROM authorization_reviews)
 					AND NOT EXISTS (SELECT FROM authorization_grants g JOIN authorization_roles r ON r.id=g.role_id WHERE NOT r.protected)
 					)::text FROM authorization_state`
@@ -235,6 +237,7 @@ func TestReviewedWorkflowMigrationModes(t *testing.T) {
 					t.Fatalf("expected immutable workflow evidence: %v", err)
 				}
 			}
+			checkReviewedFileAccess(t, binary, env, db)
 		})
 	}
 }
