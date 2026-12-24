@@ -14,6 +14,121 @@ import (
 	"time"
 )
 
+func TestWorkflowReviewRejectsDanglingReferenceAndPreservesUnknown(t *testing.T) {
+	db := workflowUpgradeFixture(t)
+	ctx := context.Background()
+	// Simulate an inconsistent legacy installation while keeping the named
+	// foreign key that migration 058 replaces.
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO customers(id,company_id,display_name)
+		SELECT 10911,id,'Legacy customer' FROM companies;
+		ALTER TABLE jobs DROP CONSTRAINT jobs_status_id_fkey;
+		INSERT INTO jobs(id,company_id,customer_id,job_type,status_id)
+		SELECT 10912,id,10911,'Service',9007199254740993 FROM companies;
+		ALTER TABLE jobs ADD CONSTRAINT jobs_status_id_fkey FOREIGN KEY(status_id)
+			REFERENCES statuses(id) ON DELETE SET NULL NOT VALID`); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "review.json")
+	t.Setenv("FREEFSM_WORKFLOW_MAPPING_FILE", path)
+	writeReview := func() {
+		t.Helper()
+		review, err := db.WorkflowPreflight(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustMigrationScan(t, db.Pool.QueryRow(ctx, `SELECT jsonb_object_agg(s.id::text,
+			CASE w.object_type WHEN 'invoice' THEN 'invoice:sent' WHEN 'estimate' THEN 'estimate:estimate'
+			ELSE w.object_type||':pending' END) FROM statuses s JOIN status_workflows w ON w.id=s.workflow_id`), &review.Mappings)
+		data, err := json.Marshal(review)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeReview()
+	before := historyLedger(t, db)
+	if err := db.Migrate(ctx, MigrationFS()); err == nil || !strings.Contains(err.Error(), "reference 9007199254740993") {
+		t.Fatalf("expected dangling reference refusal, got %v", err)
+	}
+	if !slices.Equal(before, historyLedger(t, db)) {
+		t.Fatal("migration committed despite dangling Status reference")
+	}
+	if tag, err := db.Pool.Exec(ctx, `UPDATE jobs SET status_id=NULL WHERE id=10912 AND status_id=9007199254740993`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("expected original dangling link before fixture correction: %v", err)
+	}
+	writeReview()
+	if err := db.Migrate(ctx, MigrationFS()); err != nil {
+		t.Fatal(err)
+	}
+	var unknown bool
+	mustMigrationScan(t, db.Pool.QueryRow(ctx, `SELECT status_id IS NULL FROM jobs WHERE id=10912`), &unknown)
+	if !unknown {
+		t.Fatal("migration assigned a Status to an unknown Job reference")
+	}
+}
+
+func TestWorkflowReviewRejectsAmbiguousMappings(t *testing.T) {
+	const mappings = `"mappings":{`
+	for _, tc := range []struct{ name, find, replacement string }{
+		{"duplicate_status_id", mappings, `"mappings":{"9007199254740993":"job:completed",`},
+		{"duplicate_mappings_object", mappings, `"mappings":{"9007199254740993":"job:completed"},"mappings":{`},
+		{"folded_field", mappings, `"MAPPINGS":{},"mappings":{`},
+		{"escaped_status_id", mappings, `"mappings":{"\u0039007199254740993":"job:completed",`},
+		{"nested_evidence", `"id":9007199254740993`, `"i\u0064":1,"id":9007199254740993`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := workflowUpgradeFixture(t, "042_")
+			ctx := context.Background()
+			if _, err := db.Pool.Exec(ctx, `INSERT INTO statuses(id,workflow_id,name)
+				SELECT 9007199254740993,id,'Awaiting parts' FROM status_workflows WHERE object_type='job'`); err != nil {
+				t.Fatal(err)
+			}
+			review, err := db.WorkflowPreflight(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustMigrationScan(t, db.Pool.QueryRow(ctx, `SELECT jsonb_object_agg(s.id::text,
+				CASE w.object_type WHEN 'invoice' THEN 'invoice:sent' WHEN 'estimate' THEN 'estimate:estimate'
+				ELSE w.object_type||':pending' END) FROM statuses s JOIN status_workflows w ON w.id=s.workflow_id`), &review.Mappings)
+			data, err := json.Marshal(review)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A last-key-wins decoder would see a complete, matching review.
+			ambiguous := strings.Replace(string(data), tc.find, tc.replacement, 1)
+			if ambiguous == string(data) || !json.Valid([]byte(ambiguous)) {
+				t.Fatal("failed to construct ambiguous workflow review")
+			}
+			path := filepath.Join(t.TempDir(), "review.json")
+			if err := os.WriteFile(path, []byte(ambiguous), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("FREEFSM_WORKFLOW_MAPPING_FILE", path)
+			before := historyLedger(t, db)
+			if err := db.Migrate(ctx, MigrationFS()); err == nil || !strings.Contains(err.Error(), "workflow review") {
+				t.Errorf("expected ambiguous workflow review refusal, got %v", err)
+			}
+			if !slices.Equal(before, historyLedger(t, db)) {
+				t.Fatal("ambiguous review allowed a migration checkpoint to commit")
+			}
+			if tc.name == "nested_evidence" {
+				formatted, err := json.MarshalIndent(review, "", "  ")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, formatted, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Migrate(ctx, MigrationFS()); err != nil {
+					t.Fatalf("reformatted review with bigint identity: %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestWorkflowReviewRejectsConcurrentChanges(t *testing.T) {
 	for _, tc := range []struct{ name, cutoff, table, change string }{
 		{"definition", "042_", "companies", `UPDATE statuses SET name='Changed during review' WHERE id=(SELECT min(id) FROM statuses)`},

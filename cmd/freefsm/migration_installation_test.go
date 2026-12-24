@@ -177,6 +177,147 @@ func TestWorkflowPreflightAfterRejectedMigration(t *testing.T) {
 	}
 }
 
+func TestMigrationModesRejectDuplicateWorkflowLabelsBeforeSettlement(t *testing.T) {
+	checkWorkflowLabelRefusal(t, `INSERT INTO statuses(workflow_id,name)
+		SELECT w.id,n.label FROM status_workflows w
+		CROSS JOIN (VALUES ('Awaiting parts'),('  awaiting PARTS ')) n(label)
+		WHERE w.object_type='job'`, 2, 1, "duplicate case-insensitive labels")
+}
+
+func TestMigrationModesRejectMissingDraftBeforeSettlement(t *testing.T) {
+	t.Run("estimate", func(t *testing.T) {
+		checkWorkflowLabelRefusal(t, `UPDATE statuses SET name='Preliminary'
+			WHERE id=11 AND name='Draft'`, 1, 0, "exactly one status named Draft")
+	})
+	t.Run("invoice", func(t *testing.T) {
+		// 043 folds case but does not trim surrounding spaces.
+		checkWorkflowLabelRefusal(t, `UPDATE statuses SET name=' Draft '
+			WHERE id=6 AND name='Draft'`, 1, 0, "exactly one status named Draft")
+	})
+}
+
+func TestMigrationModesRejectRetainedBlankLabelBeforeSettlement(t *testing.T) {
+	t.Run("job", func(t *testing.T) {
+		checkWorkflowLabelRefusal(t, `UPDATE statuses SET name='   '
+			WHERE id=1 AND name='New'`, 1, 0, "blank")
+	})
+	t.Run("invoice", func(t *testing.T) {
+		// All Invoice IDs map to Sent in this fixture. Without a preferred
+		// label, sort_order=0 makes the blank definition the surviving slot.
+		checkWorkflowLabelRefusal(t, `UPDATE statuses SET name='   ',sort_order=0
+			WHERE id=7 AND name='Sent'`, 1, 0, "blank")
+	})
+}
+
+func checkWorkflowLabelRefusal(t *testing.T, change string, affected int64, wantCollisions int, diagnostic string) {
+	t.Helper()
+	for _, mode := range []struct {
+		name string
+		args []string
+	}{{"explicit", []string{"-migrate"}}, {"startup", nil}} {
+		t.Run(mode.name, func(t *testing.T) {
+			binary, env, db := installationFixture(t)
+			installMigrationSource(t, db, "042_")
+			ctx := context.Background()
+			if _, err := db.Exec(ctx, `INSERT INTO companies(id,name,slug) VALUES(10910,'Legacy company','legacy-company');
+				INSERT INTO customers(id,company_id,display_name) VALUES(10911,10910,'Legacy customer');
+				INSERT INTO invoices(invoice_number,title,customer_id,company_id,line_items,payments,status_id)
+				SELECT 1,'Source invoice',10911,10910,'[{"title":"Work","quantity":1,"unit_price":100}]',
+					'[{"id":"recorded-receipt","amount":25,"method":"cash","date":"2020-01-02"}]',s.id
+				FROM statuses s JOIN status_workflows w ON s.workflow_id=w.id
+				WHERE w.object_type='invoice' AND s.name='Sent'`); err != nil {
+				t.Fatal(err)
+			}
+			// 005 seeds 14 definitions, 013 adds five, and 032 adds one.
+			if migrationSnapshot(t, db, `SELECT count(*)::text FROM statuses`) != "20" {
+				t.Fatal("expected 20 seeded definitions")
+			}
+			// Change labels after linking the Invoice to its original Status.
+			result, err := db.Exec(ctx, change)
+			if err != nil || result.RowsAffected() != affected {
+				t.Fatalf("expected %d changed definitions, got %d: %v", affected, result.RowsAffected(), err)
+			}
+			var collisions int
+			if err := db.QueryRow(ctx, `SELECT count(*) FROM (
+				SELECT 1 FROM statuses GROUP BY workflow_id,lower(btrim(name)) HAVING count(*)>1
+			) labels`).Scan(&collisions); err != nil {
+				t.Fatal(err)
+			}
+			if collisions != wantCollisions {
+				t.Fatalf("expected %d normalized label collisions, got %d", wantCollisions, collisions)
+			}
+			state := t.TempDir()
+			env = append(env, "FREEFSM_STATE_DIR="+state, "FREEFSM_ADDR=invalid-address")
+			env = workflowLabelReviewEnv(t, binary, env, db)
+			const invoice = `SELECT to_jsonb(i)::text FROM invoices i WHERE title='Source invoice'`
+			before, ledger := migrationSnapshot(t, db, invoice), migrationSnapshot(t, db, migrationLedger)
+			out, err := runInstallationCLI(binary, env, "", mode.args...)
+			if err == nil || !bytes.Contains(out, []byte(diagnostic)) {
+				t.Fatalf("expected workflow refusal containing %q: %v: %s", diagnostic, err, out)
+			}
+			if !admissionClosed(state) {
+				t.Error("admission open after workflow refusal")
+			}
+			if migrationSnapshot(t, db, migrationLedger) != ledger {
+				t.Error("migration checkpoint committed before workflow refusal")
+			}
+			if migrationSnapshot(t, db, invoice) != before {
+				t.Error("Invoice or inline Payment changed before workflow refusal")
+			}
+		})
+	}
+}
+
+func TestWorkflowLabelsAfterConversionMigration(t *testing.T) {
+	binary, env, db := installationFixture(t)
+	installMigrationSource(t, db, "044_")
+	// 043 has already assigned the Draft role. The blank Invoice definition
+	// loses to the preferred Sent label before 044 checks retained names.
+	if result, err := db.Exec(context.Background(), `UPDATE statuses SET name=CASE id
+		WHEN 11 THEN 'Preliminary' WHEN 20 THEN '   ' END
+		WHERE (id=11 AND document_role='draft') OR (id=20 AND name='Invoiced')`); err != nil || result.RowsAffected() != 2 {
+		t.Fatalf("prepare renamed Draft and redundant blank label: %v (%d rows)", err, result.RowsAffected())
+	}
+	env = workflowLabelReviewEnv(t, binary, env, db)
+	if out, err := runInstallationCLI(binary, env, "", "-migrate"); err != nil || !bytes.Contains(out, []byte("database migrations applied")) {
+		t.Fatalf("valid reviewed source refused: %v: %s", err, out)
+	}
+	if migrationSnapshot(t, db, `SELECT (EXISTS (SELECT FROM statuses WHERE id=11 AND name='Preliminary' AND category_key='estimate:estimate')
+		AND EXISTS (SELECT FROM statuses WHERE id=7 AND category_key='invoice:sent')
+		AND NOT EXISTS (SELECT FROM statuses WHERE id=20))::text`) != "true" {
+		t.Fatal("expected renamed Estimate Status preserved and redundant Invoice Status consolidated")
+	}
+}
+
+func workflowLabelReviewEnv(t *testing.T, binary string, env []string, db *pgx.Conn) []string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "review.json")
+	if out, err := runInstallationCLI(binary, env, "", "-workflow-preflight", path); err != nil {
+		t.Fatalf("workflow inventory: %v: %s", err, out)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var review database.WorkflowPreflight
+	if err := json.Unmarshal(data, &review); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(context.Background(), `SELECT jsonb_object_agg(s.id::text,
+		CASE w.object_type WHEN 'invoice' THEN 'invoice:sent' WHEN 'estimate' THEN 'estimate:estimate'
+		ELSE w.object_type||':pending' END) FROM statuses s JOIN status_workflows w ON w.id=s.workflow_id`).Scan(&review.Mappings); err != nil {
+		t.Fatal(err)
+	}
+	data, err = json.MarshalIndent(review, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return append(env, "FREEFSM_WORKFLOW_MAPPING_FILE="+path)
+}
+
 func TestMigrationModesRejectAmbiguousLegacyMapping(t *testing.T) {
 	binary, env, db := installationFixture(t)
 	installMigrationSource(t, db, "042_")
