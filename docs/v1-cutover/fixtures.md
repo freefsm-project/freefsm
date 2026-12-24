@@ -23,6 +23,20 @@ Equal frontiers can have different gaps, initializers, data and credentials.
 
 ### What was actually exercised
 
+* [Integration `2f1a0f4`](../v1-ticket-109-evidence.md#integration-2f1a0f4):
+  on each OS, 13 fresh pre-044 sources refused unchanged pending review
+  (include all 206 unused Status definitions among 258). Ten later sources
+  upgraded with authorization pending. Fresh comparisons explained observed
+  cell differences in 20 post-044 pairs across both OSes; earlier raw hashes
+  remain unclassified. Populated v0.7.0 checks used separate installations.
+* [Synthetic 043 fixture](https://github.com/freefsm-project/freefsm/issues/111#issuecomment-8031092832):
+  the inherited Invoice File stayed unavailable pending activation. The
+  Administrator reviewed three accounts individually. Both ordinary users
+  shared a legacy label and could see the Invoice. In [both native modes](https://github.com/freefsm-project/freefsm/issues/111#issuecomment-8041567801)
+  on both OSes, the reader with File Download received the original bytes
+  (200) and the uploader without it received 403, including after restart
+  and fresh logins. Historical accounts still need independent review and
+  authenticated allow/deny checks.
 * [Integration and ticket builds](../v1-ticket-109-evidence.md#integration-and-ticket-builds):
   `fe7dfa8` passed combined host checks. On each native OS, `5ccc1a0` had
   10 direct upgrades to 173 entries and 13 pre-044 refusals without mappings.

@@ -1,8 +1,27 @@
 # #109 — direct upgrades, rollback and bounded shutdown
 
-**Open at `fe7dfa8`.** Combined host checks passed. Native results below belong to separate development builds. [Issue #109](https://github.com/freefsm-project/freefsm/issues/109) covers OPS-03, OPS-04, BAK-03, AUTH-05 and TEST-05 of [#18](https://github.com/freefsm-project/freefsm/issues/18).
+**Open at `2f1a0f4`.** [Issue #109](https://github.com/freefsm-project/freefsm/issues/109) covers OPS-03, OPS-04, BAK-03, AUTH-05 and TEST-05 of [#18](https://github.com/freefsm-project/freefsm/issues/18).
 
 ## Integration and ticket builds
+
+### Integration `2f1a0f4`
+
+[Host checks](https://github.com/freefsm-project/freefsm/issues/111#issuecomment-8031092832) passed with disposable PostgreSQL: `make lint`, targeted race run (11 roots, 14 subtests, no skips) and `make test` (2,157 roots and 5,764 subtests passed, 13 roots skipped). Native counts below are per OS: Debian 13 and FreeBSD 14.5-RELEASE amd64, PostgreSQL 16.16, development binaries.
+
+**[23 fresh historical sources](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-8041931591).** Independent explicit and startup copies ran twice. All 46 same-mode retries preserved captured rows, sequences and uploads. The separate Debian pilot is excluded.
+
+* **13 refusals (v0.1.0–v0.4.3):** admission stayed closed and captures unchanged before 044. The inventories covered 258 Status definitions (206 unused) and 52 references. No mappings were supplied. Digests and counts alone cannot support review; retain each stopped source and its original export.
+* **10 upgrades (v0.5.0–v0.7.0):** all reached 173 ledger entries. v0.5.0–v0.5.1 authenticated Job and inherited File reads on curated predecessors; successor uploads remain unverified. Each later source had two Job Files. Selected business, workflow, access and counter projections matched across all four passes. Authorization stayed pending: one active frozen legacy approver, no reviews or assignments, exactly 189 protected grant/scope pairs and no other grants. All ten raw cross-mode hashes differed.
+
+**[Fresh post-044 comparisons](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-8043209265).** The Debian v0.5.0/v0.7.0 pilot and isolated v0.7.0 repeat failed on an unexplained value. The revised probe verified `restore_email_policy.epoch` against each copy's `session_instance.epoch` and checked import state. Both pilot cases then passed without product changes. Across 20 fresh pairs (ten per OS), 20 columns in 16 of 148 public tables differed per pair. Clock bounds and generated identity and revision checks explained all observed cell differences. Inherited ledger rows and all 56 sequences matched. This leaves the earlier hashes unclassified and complete DDL equivalence unproven.
+
+* [Separate populated v0.7.0 cases](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-8042502956) passed three roots and 16 subtests without skips. Both modes twice preserved payment, allocation, idempotency and queued Delivery history; archives, hidden conversions, issued numbers and linked File; and distinct Comment author, uploader and conversion actor. The rich-v2 Asset refusal stands.
+* [Synthetic 043 cutover](https://github.com/freefsm-project/freefsm/issues/111#issuecomment-8041567801): ten roots and 24 subtests passed without skips, including all eight `TestReviewedWorkflowMigrationModes` subtests. In both modes after activation and again after restart, the reader with File Download received the exact inherited Invoice File bytes (200); the original uploader without it received 403. Decisions apply only to this fixture.
+* [Published RC1 → integration → RC1](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-8043209265) passed one root and four subtests without skips: stopped dump and file/state copies, explicit rerun, startup, authenticated Customer reads, candidate-only write and independent cold rollback. File sentinel only; encrypted product restore, down migration and mixed versions were outside scope.
+
+**Still open:** source-specific pre-044 reviews and upgrades, authenticated historical cutover and File reads, full historical parity and rollback, forced and deadline service-manager outcomes, and interrupted restore recovery before migrations, workers and access even with unsupported build metadata. Unsigned inputs and missing embedded VCS revisions limit provenance. Contraction and release remain blocked.
+
+### Earlier host integration
 
 **[Combined host gate](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-7962964998) (`fe7dfa8`, AC 11).** `make lint` passed. With explicit disposable PostgreSQL test and installation admin URLs, the targeted race run passed 5 roots and 8 subtests with no test skips, including Payment/Delivery parity and Comment refusal. `make test` passed 2,139 roots and 5,725 subtests; 13 roots and no subtests skipped. Both runs had 22 packages passed, 49 skipped and zero failures. All 2,362 inputs and teardown were verified.
 
@@ -29,7 +48,7 @@ On the same platforms, [v0.7.0 ownership preservation](https://github.com/freefs
 
 [Refusal and controls](https://github.com/freefsm-project/freefsm/issues/111#issuecomment-7939156393) passed five roots and four subtests per OS. A synthetic pre-125 cross-company Comment author caused both modes to refuse twice. Admission stayed closed, selected private values were absent from output, and the export sentinel, Comment and parent evidence, installed facts and ledger were unchanged.
 
-**Still open:** matched native integration runs, reviewed pre-044 upgrades, authenticated post-cutover decisions and File reads, forced and deadline manager outcomes, and destructive recovery before migrations, workers and access even with unsupported build metadata. Selected comparisons do not establish full cross-mode equality. Unsigned historical manifests and absent embedded VCS revisions limit provenance; release qualification remains open.
+These separate native builds did not qualify `fe7dfa8`. Selected comparisons do not establish full cross-mode equality.
 
 ## Historical evidence: Candidate A and guardian builds
 
