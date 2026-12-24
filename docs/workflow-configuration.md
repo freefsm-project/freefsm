@@ -68,25 +68,73 @@ rewrites when a workflow review is needed. With the service stopped and the
 operator's existing configuration:
 
 ```sh
-freefsm -workflow-preflight /restricted/workflow-review.json
+freefsm -workflow-preflight /restricted/workflow-original.json
 ```
 
-The new file is created exclusively with mode 0600. Its `evidence` inventories raw
-definitions/workflows and every Job/Project/Estimate/Invoice status reference,
-including archived and conversion-hidden records. Keep the evidence and snapshot
-unchanged. Populate `mappings` with a string status ID for every inventoried
-definition, mapped to an explicitly reviewed canonical category key. Invoice
-legacy choices require a manual slot (`invoice:draft`, `invoice:invoiced`,
-`invoice:sent`, or `invoice:void`); payment-derived slots cannot be manual intent.
+Keep the original export (created exclusively with mode 0600) and a separate
+private worksheet for each stopped installation. Record the source and candidate
+builds, OS, PostgreSQL version, full migration ledger, and location of the
+matching cold database and durable files. Copy `snapshot` exactly: it fingerprints
+the workflow `evidence` only. Never transfer approval between installations,
+even at the same tag.
+
+### Review worksheet
+
+| Scope | Record and reconcile |
+|---|---|
+| Every `evidence.statuses` ID, **including unused definitions** | Join `workflow_id` to `evidence.workflows.id`. Record object type, original label and order, reference count (including zero), proposed [category key](v1-cutover/workflows.md), supporting evidence and rationale. Never infer meaning from labels or fresh installation seeds. |
+| Every `evidence.references` entry | Record Job, Project, Estimate or Invoice type and ID, original `status_id`, archive and hidden timestamps where present, and expected destination ID. Preserve nulls as unknown. Flag missing or mismatched links; never fill them from defaults. |
+| Each workflow and category | Check the expected Default Status using [044's ranking](../internal/database/migrations/044_category_status_workflows.up.sql) at migration time: preferred label within the reviewed category, then `sort_order`, then ID. Mark missing categories for creation without guessing new IDs. For Invoice definitions sharing a manual slot, review the surviving default ID and every old ID → survivor redirect, listing affected Invoice IDs. |
+| Decisions and open gates | Record the authorized reviewer's name, date, decision and unresolved questions for each choice. Stop on ambiguity, conflicting settlement evidence or unapproved redirects/defaults. Invoice choices require a manual slot (`invoice:draft`, `invoice:invoiced`, `invoice:sent`, or `invoice:void`); payment-derived slots cannot be manual intent. |
+
+After approval, make a restricted copy as `workflow-review.json`. Edit only
+`mappings`, using each exact decimal Status ID as a string key once and its
+approved category key as the value. Preserve `snapshot` and all `evidence`,
+including large integers. If the source changes, export again and repeat review.
 
 ```sh
 FREEFSM_WORKFLOW_MAPPING_FILE=/restricted/workflow-review.json freefsm
 ```
 
-Wrong object types, unknown categories, missing mappings and stale snapshots
-reject before migration. Original evidence and reviewed choices are preserved
+Both `-migrate` and ordinary startup reject wrong object types, unknown
+categories, missing mappings and stale snapshots before applying pending
+migrations. Each JSON object must have unique keys, including inside `evidence`
+and `mappings`. Escaped spellings of the same key count as duplicates. The
+top-level fields `snapshot`, `evidence` and `mappings` are matched without
+regard to case, so `mappings` and `Mappings` cannot appear together.
+
+While 044 is pending, both modes also check the following before the first
+pending migration:
+
+* Each non-null record reference must identify a Status compatible with its
+  object type. A null `status_id` stays unknown.
+* If 043 is pending, each Estimate and Invoice workflow needs exactly one
+  Status with `lower(name) = 'draft'`. Surrounding spaces count. Once 043
+  has run, a renamed Draft does not need its old label restored.
+* Within a workflow, labels must be unique under `lower(btrim(name))`.
+  Mapping both IDs to one category cannot resolve a collision.
+* A Status retained by 044 must have `btrim(name) <> ''`. For Invoices,
+  review which definition survives within each approved manual slot. If 032
+  is pending, use its [updated sort order](../internal/database/migrations/032_invoice_invoiced_status.up.sql)
+  when checking 044's ranking. A blank label on a redundant Invoice definition
+  that 044 consolidates does not itself block migration.
+
+`-workflow-preflight` remains available to inventory conflicts. Resolve them
+on the source under approved change control, then export again and review the
+new snapshot. The workflow migrations retain their locked checks.
+
+Original evidence and reviewed choices are preserved
 in `workflow_migration_evidence`, protected against update/delete/truncate.
 Invoice definitions consolidated into the fixed slots remain in that evidence.
+For [historical qualification](v1-cutover/fixtures.md), compare that row with
+the original snapshot, evidence and approved mappings on independent `-migrate`
+and startup copies. Check each reference, redirect and default against the
+worksheet after migration and retry. Retain both files, decisions, discrepancies
+and results privately. Keep unobserved redirects and failed comparisons open.
+Workflow approval grants no access. Require separate authenticated
+[Administrator review](authorization-preflight.md) and verify allowed and denied
+access after cutover.
+
 Migration 042/044 safeguards apply only when those migrations are pending;
 already-recorded migrations are not rerun. Historical evidence already discarded
 by an older binary cannot be reconstructed and is never invented.

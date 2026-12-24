@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -109,6 +110,89 @@ func (db *DB) WorkflowPreflight(ctx context.Context) (WorkflowPreflight, error) 
 	return workflowInventory(ctx, tx)
 }
 
+// Check the prerequisites of pending workflow migrations before any earlier
+// checkpoint can commit. The migrations still enforce them under lock.
+func reviewInstalledWorkflow(ctx context.Context, db workflowQuery, inventory WorkflowPreflight, files []string) (*WorkflowPreflight, error) {
+	pending := func(name string) bool {
+		return slices.Contains(files, name+".up.sql") && !slices.Contains(inventory.applied, name)
+	}
+	var count int
+	var duplicates, invalidDraft, blanks bool
+	// 043 matches Draft without trimming. Its LEFT JOIN also rejects a
+	// document workflow with no definitions at all.
+	err := db.QueryRow(ctx, `SELECT count(*),
+		count(*) > count(DISTINCT (workflow_id, lower(btrim(name)))),
+		$1::boolean AND EXISTS (
+			SELECT FROM status_workflows w LEFT JOIN statuses s
+				ON s.workflow_id=w.id AND lower(s.name)='draft'
+			WHERE w.object_type IN ('estimate','invoice')
+			GROUP BY w.id HAVING count(s.id)<>1
+		), count(*) FILTER (WHERE btrim(name)='')>0
+		FROM statuses`, pending("043_estimate_invoice_conversion")).Scan(&count, &duplicates, &invalidDraft, &blanks)
+	if err != nil {
+		return nil, fmt.Errorf("check workflow labels: %w", err)
+	}
+	if duplicates {
+		return nil, fmt.Errorf("workflow preflight: duplicate case-insensitive labels exist within a workflow; resolve the conflicting labels and export a new workflow review")
+	}
+	if invalidDraft {
+		return nil, fmt.Errorf("workflow preflight: migration 043 requires every Estimate and Invoice workflow to contain exactly one status named Draft; resolve the labels and export a new workflow review")
+	}
+	if count == 0 {
+		// There is no mapping to review, but a legacy record can still
+		// contain a dangling reference. The count was read after inventory.
+		statusTypes, err := inventory.validatedStatusTypes()
+		if err != nil {
+			return nil, err
+		}
+		if len(statusTypes) != 0 {
+			return nil, fmt.Errorf("workflow review is stale; repeat WorkflowPreflight before migration")
+		}
+		return nil, nil
+	}
+	review, err := loadWorkflowReview(inventory, count)
+	if err != nil {
+		return nil, err
+	}
+	if blanks {
+		if err := checkRetainedWorkflowLabels(ctx, db, review, pending("032_invoice_invoiced_status")); err != nil {
+			return nil, err
+		}
+	}
+	if err := checkReviewedVoidSettlement(ctx, db, review); err != nil {
+		return nil, err
+	}
+	return &review, nil
+}
+
+// 044 checks for blank names after consolidating Invoice slots. Only reviewed
+// mappings define those slots. Labels break ties within a slot, and a pending
+// 032 rewrites the order of certain exact Invoice names before 044 ranks them.
+func checkRetainedWorkflowLabels(ctx context.Context, db workflowQuery, review WorkflowPreflight, reorder bool) error {
+	var blank bool
+	err := db.QueryRow(ctx, `WITH definitions AS (
+		SELECT s.id,s.workflow_id,s.name,w.object_type,$1::jsonb->>s.id::text AS category,
+			CASE WHEN $2 AND w.object_type='invoice' THEN coalesce(
+				array_position(ARRAY['Draft','Invoiced','Sent','Partially Paid','Paid','Void'],s.name),
+				s.sort_order) ELSE s.sort_order END AS effective_order
+		FROM statuses s JOIN status_workflows w ON w.id=s.workflow_id
+	), ranked AS (
+		SELECT *,row_number() OVER (PARTITION BY workflow_id,category ORDER BY
+			(lower(btrim(name))=lower(replace(split_part(category,':',2),'_',' '))) DESC,
+			effective_order,id) AS priority
+		FROM definitions
+	)
+	SELECT EXISTS (SELECT FROM ranked WHERE btrim(name)='' AND (object_type<>'invoice' OR priority=1))`,
+		review.Mappings, reorder).Scan(&blank)
+	if err != nil {
+		return fmt.Errorf("check retained workflow labels: %w", err)
+	}
+	if blank {
+		return fmt.Errorf("workflow preflight: migration 044 would retain a blank status label; resolve the label and export a new workflow review")
+	}
+	return nil
+}
+
 // The reviewed manual slot, not the old label or the projected balance, must
 // be compatible with every Invoice, including archived and hidden references.
 // Check before any checkpoint and again under the 042/044 cutover locks.
@@ -160,11 +244,16 @@ func preflightWorkflow(ctx context.Context, tx pgx.Tx, fresh bool, reviewed *Wor
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM statuses`).Scan(&count); err != nil {
 		return err
 	}
-	if count == 0 && reviewed == nil {
+	if fresh && count == 0 {
 		return nil
 	}
 	inventory, err := workflowInventory(ctx, tx)
 	if err != nil {
+		return err
+	}
+	if count == 0 && reviewed == nil {
+		// Recheck even when no review file was required before the locks.
+		_, err := inventory.validatedStatusTypes()
 		return err
 	}
 	if fresh {
@@ -215,23 +304,60 @@ func sameWorkflowEvidence(a, b json.RawMessage) bool {
 	return decode(a, &left) == nil && decode(b, &right) == nil && reflect.DeepEqual(left, right)
 }
 
-func loadWorkflowReview(inventory WorkflowPreflight, count int) (WorkflowPreflight, error) {
-	path := os.Getenv("FREEFSM_WORKFLOW_MAPPING_FILE")
-	if path == "" {
-		return inventory, fmt.Errorf("workflow review required before migration 044; export WorkflowPreflight and supply reviewed FREEFSM_WORKFLOW_MAPPING_FILE (snapshot %s)", inventory.Snapshot)
-	}
-	data, err := os.ReadFile(path)
+// Walk the original tokens before decoding into maps or structs, which would
+// silently merge or overwrite repeated decisions. Token unescapes member names.
+func checkWorkflowReviewKeys(d *json.Decoder, root bool) error {
+	token, err := d.Token()
 	if err != nil {
-		return inventory, fmt.Errorf("read workflow review: %w", err)
+		return err
 	}
-	var review WorkflowPreflight
-	if err = json.Unmarshal(data, &review); err != nil {
-		return inventory, fmt.Errorf("invalid workflow review: %w", err)
+	switch token {
+	case json.Delim('{'):
+		seen := make(map[string]bool)
+		for d.More() {
+			member, err := d.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := member.(string)
+			if !ok {
+				return fmt.Errorf("expected workflow review field")
+			}
+			if root {
+				// Only the envelope is decoded into a struct. Match its
+				// case-insensitive field lookup without folding evidence keys.
+				for _, field := range []string{"snapshot", "evidence", "mappings"} {
+					if strings.EqualFold(key, field) {
+						key = field
+						break
+					}
+				}
+			}
+			if seen[key] {
+				return fmt.Errorf("duplicate JSON field in workflow review")
+			}
+			seen[key] = true
+			if err := checkWorkflowReviewKeys(d, false); err != nil {
+				return err
+			}
+		}
+	case json.Delim('['):
+		for d.More() {
+			if err := checkWorkflowReviewKeys(d, false); err != nil {
+				return err
+			}
+		}
+	default:
+		return nil
 	}
-	if review.Snapshot != inventory.Snapshot || len(review.Mappings) != count ||
-		!sameWorkflowEvidence(inventory.Evidence, review.Evidence) {
-		return inventory, fmt.Errorf("workflow review is stale or incomplete")
-	}
+	_, err = d.Token()
+	return err
+}
+
+// Resolve references against the original definitions, before 044 can delete
+// consolidated Invoice statuses and null out a different object's legacy FK.
+// Keep export available even when the installation needs repair.
+func (inventory WorkflowPreflight) validatedStatusTypes() (map[int64]string, error) {
 	var evidence struct {
 		Statuses []struct {
 			ID         int64 `json:"id"`
@@ -241,13 +367,59 @@ func loadWorkflowReview(inventory WorkflowPreflight, count int) (WorkflowPreflig
 			ID   int64  `json:"id"`
 			Type string `json:"object_type"`
 		} `json:"workflows"`
+		References []struct {
+			Type     string `json:"type"`
+			ID       int64  `json:"id"`
+			StatusID *int64 `json:"status_id"`
+		} `json:"references"`
 	}
-	if err = json.Unmarshal(inventory.Evidence, &evidence); err != nil {
-		return inventory, err
+	if err := json.Unmarshal(inventory.Evidence, &evidence); err != nil {
+		return nil, err
 	}
-	types := map[int64]string{}
+	types := make(map[int64]string, len(evidence.Workflows))
 	for _, w := range evidence.Workflows {
 		types[w.ID] = w.Type
+	}
+	statusTypes := make(map[int64]string, len(evidence.Statuses))
+	for _, status := range evidence.Statuses {
+		statusTypes[status.ID] = types[status.WorkflowID]
+	}
+	for _, ref := range evidence.References {
+		if ref.StatusID == nil {
+			continue // Unknown in the source; preserve it as such.
+		}
+		if typ := statusTypes[*ref.StatusID]; typ == "" || typ != ref.Type {
+			return nil, fmt.Errorf("workflow preflight: %s %d has an invalid Status reference %d; reconcile the missing or mismatched workflow link and export a new review", ref.Type, ref.ID, *ref.StatusID)
+		}
+	}
+	return statusTypes, nil
+}
+
+func loadWorkflowReview(inventory WorkflowPreflight, count int) (WorkflowPreflight, error) {
+	statusTypes, err := inventory.validatedStatusTypes()
+	if err != nil {
+		return inventory, err
+	}
+	path := os.Getenv("FREEFSM_WORKFLOW_MAPPING_FILE")
+	if path == "" {
+		return inventory, fmt.Errorf("workflow review required before migration 044; export WorkflowPreflight and supply reviewed FREEFSM_WORKFLOW_MAPPING_FILE (snapshot %s)", inventory.Snapshot)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return inventory, fmt.Errorf("read workflow review: %w", err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := checkWorkflowReviewKeys(decoder, true); err != nil {
+		return inventory, fmt.Errorf("invalid workflow review: %w", err)
+	}
+	var review WorkflowPreflight
+	if err = json.Unmarshal(data, &review); err != nil {
+		return inventory, fmt.Errorf("invalid workflow review: %w", err)
+	}
+	if review.Snapshot != inventory.Snapshot || len(statusTypes) != count || len(review.Mappings) != count ||
+		!sameWorkflowEvidence(inventory.Evidence, review.Evidence) {
+		return inventory, fmt.Errorf("workflow review is stale or incomplete")
 	}
 	allowed := map[string]bool{}
 	for typ, keys := range map[string][]string{"job": {"new", "travel_time", "in_progress", "pending", "completed", "canceled"}, "project": {"new", "in_progress", "pending", "completed", "canceled"}, "estimate": {"draft", "estimate", "sent", "accepted", "rejected", "completed"}, "invoice": {"draft", "invoiced", "sent", "void"}} {
@@ -255,10 +427,11 @@ func loadWorkflowReview(inventory WorkflowPreflight, count int) (WorkflowPreflig
 			allowed[typ+":"+key] = true
 		}
 	}
-	for _, status := range evidence.Statuses {
-		key := review.Mappings[fmt.Sprint(status.ID)]
-		if !allowed[key] || !strings.HasPrefix(key, types[status.WorkflowID]+":") {
-			return inventory, fmt.Errorf("workflow review has an invalid category for status %d", status.ID)
+	// Report the first invalid definition in the inventory's numeric ID order.
+	for _, id := range slices.Sorted(maps.Keys(statusTypes)) {
+		key := review.Mappings[fmt.Sprint(id)]
+		if !allowed[key] || !strings.HasPrefix(key, statusTypes[id]+":") {
+			return inventory, fmt.Errorf("workflow review has an invalid category for status %d", id)
 		}
 	}
 	inventory.Mappings = review.Mappings

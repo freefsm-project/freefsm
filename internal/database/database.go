@@ -147,19 +147,9 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 				if err != nil {
 					return err
 				}
-				var count int
-				if err = db.Pool.QueryRow(ctx, `SELECT count(*) FROM statuses`).Scan(&count); err != nil {
+				reviewed, err = reviewInstalledWorkflow(ctx, db.Pool, inventory, files)
+				if err != nil {
 					return err
-				}
-				if count > 0 {
-					review, err := loadWorkflowReview(inventory, count)
-					if err != nil {
-						return err
-					}
-					if err := checkReviewedVoidSettlement(ctx, db.Pool, review); err != nil {
-						return err
-					}
-					reviewed = &review
 				}
 			}
 		}
