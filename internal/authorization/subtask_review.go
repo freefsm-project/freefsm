@@ -99,13 +99,21 @@ func (s *Service) ReviewSubtasks(ctx context.Context, a Actor, jobID int64, snap
 				}
 			}
 			var task Subtask
-			if json.Unmarshal(row["title"], &task.Title) != nil || strings.TrimSpace(task.Title) == "" || json.Unmarshal(row["completed"], &task.Completed) != nil {
+			if json.Unmarshal(row["title"], &task.Title) != nil || strings.TrimSpace(task.Title) == "" {
 				return ErrSubtaskInvalid
 			}
+			// JSON null must remain distinguishable from recorded false and zero.
+			var completed *bool
+			if json.Unmarshal(row["completed"], &completed) != nil || completed == nil {
+				return ErrSubtaskInvalid
+			}
+			task.Completed = *completed
 			if value, ok := row["sort_order"]; ok {
-				if json.Unmarshal(value, &task.SortOrder) != nil {
+				var order *int
+				if json.Unmarshal(value, &order) != nil || order == nil {
 					return ErrSubtaskInvalid
 				}
+				task.SortOrder = *order
 			}
 			task.ID = uuid.NewString()
 			task.CompletionRevision = uuid.NewString()

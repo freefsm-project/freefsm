@@ -112,6 +112,61 @@ func TestSubtaskLegacyUpgradeRequiresReviewedMappingHTTP(t *testing.T) {
 	}
 }
 
+func TestSubtaskLegacyReviewDistinguishesNullFromZeroHTTP(t *testing.T) {
+	pool, client, router, sessions, company, admin := permissionHTTPFixture(t)
+	ctx := context.Background()
+	auth := authorization.New(pool)
+	actor := authorization.Actor{UserID: admin}
+	cookie := sessionCookie(t, ctx, sessions, admin)
+	c := client.Customer.Create().SetCompanyID(company).SetDisplayName("Checklist owner").SaveX(ctx)
+
+	for _, tc := range []struct {
+		name, second string
+		status       int
+	}{
+		{"null_completed", `{"title":"Valve","completed":null,"sort_order":0}`, http.StatusBadRequest},
+		{"null_sort_order", `{"title":"Valve","completed":false,"sort_order":null}`, http.StatusBadRequest},
+		{"false_omitted_and_zero_sort_order", `{"title":"Valve","completed":false,"sort_order":0}`, http.StatusSeeOther},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A valid first row must never be adopted on its own.
+			raw := `[{"title":"Pump","completed":false},` + tc.second + `]`
+			j := client.Job.Create().SetCompanyID(company).SetCustomerID(c.ID).SetJobType("Imported checklist").SetSubtasks(raw).SaveX(ctx)
+			review, err := auth.SubtaskReview(ctx, actor, j.ID)
+			if err != nil || !review.Pending || review.Snapshot == "" {
+				t.Fatalf("expected pending review with snapshot: %+v, %v", review, err)
+			}
+			path := fmt.Sprintf("/jobs/%d/subtasks/review", j.ID)
+			masterPost(t, router, cookie, path, url.Values{"snapshot": {review.Snapshot}, "acknowledge": {"true"}}, tc.status)
+			if tc.status == http.StatusSeeOther {
+				check, err := auth.Subtasks(ctx, actor, j.ID)
+				if err != nil || check.ReviewRequired || len(check.Entries) != 2 || len(check.History) != 0 {
+					t.Fatalf("expected two adopted subtasks without invented history: %+v, %v", check, err)
+				}
+				for i, title := range []string{"Pump", "Valve"} {
+					task := check.Entries[i]
+					if task.Title != title || task.Completed || task.SortOrder != 0 {
+						t.Errorf("expected incomplete %s at sort order zero, got %+v", title, task)
+					}
+				}
+				return
+			}
+
+			var unchanged, pending, noTasks, noHistory, noAudit bool
+			err = pool.QueryRow(ctx, `SELECT j.subtasks=$2::jsonb AND r.recorded=$2::jsonb,
+				r.reviewed_at IS NULL AND r.reviewed_by IS NULL AND r.mapping IS NULL,
+				NOT EXISTS (SELECT 1 FROM job_subtasks WHERE job_id=j.id),
+				NOT EXISTS (SELECT 1 FROM subtask_history WHERE job_id=j.id),
+				NOT EXISTS (SELECT 1 FROM authorization_audit WHERE target_type='job' AND target_id=j.id AND action='job.subtask.manage')
+				FROM jobs j JOIN subtask_legacy_reviews r ON r.job_id=j.id WHERE j.id=$1`, j.ID, raw).
+				Scan(&unchanged, &pending, &noTasks, &noHistory, &noAudit)
+			if err != nil || !unchanged || !pending || !noTasks || !noHistory || !noAudit {
+				t.Fatalf("rejected review: unchanged=%t pending=%t noTasks=%t noHistory=%t noAudit=%t err=%v", unchanged, pending, noTasks, noHistory, noAudit, err)
+			}
+		})
+	}
+}
+
 func TestSubtaskAmbiguousLegacyReferenceRemainsNonDestructivelyBlockedHTTP(t *testing.T) {
 	pool, client, router, sessions, company, admin := permissionHTTPFixture(t)
 	ctx := context.Background()
