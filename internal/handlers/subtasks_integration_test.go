@@ -20,6 +20,44 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestSubtaskWebPlanningIgnoresLegacyProjectionHTTP(t *testing.T) {
+	pool, client, router, sessions, company, admin := permissionHTTPFixture(t)
+	ctx := context.Background()
+	cookie := sessionCookie(t, ctx, sessions, admin)
+	c := client.Customer.Create().SetCompanyID(company).SetDisplayName("Planning owner").SaveX(ctx)
+	j := client.Job.Create().SetCompanyID(company).SetCustomerID(c.ID).SetJobType("Work").SaveX(ctx)
+	path := fmt.Sprintf("/jobs/%d", j.ID)
+	masterPost(t, router, cookie, path+"/subtasks", url.Values{"action": {"add"}, "title": {"Current checklist"}, "operation_id": {uuid.NewString()}}, 303)
+	original := client.Job.GetX(ctx, j.ID).Subtasks
+	client.Job.UpdateOneID(j.ID).SetSubtasks(strings.Replace(original, "Current checklist", "Stale projection", 1)).SaveX(ctx)
+	for _, suffix := range []string{"", "/edit"} {
+		body := requestBody(t, router, cookie, "GET", path+suffix, 200)
+		assertContains(t, body, "Current checklist")
+		assertNotContains(t, body, "Stale projection")
+	}
+	in := url.Values{"form_mode": {"edit"}, "job_id": {fmt.Sprint(j.ID)}, "job_type": {"Revised"}, "subtasks": {original}}
+	masterPost(t, router, cookie, path, in, 303)
+	check, err := authorization.New(pool).Subtasks(ctx, authorization.Actor{UserID: admin}, j.ID)
+	historyCheck(t, err)
+	if len(check.History) != 1 || len(check.Entries) != 1 || check.Entries[0].Title != "Current checklist" {
+		t.Fatal("unchanged planning invented checklist history")
+	}
+	if !strings.Contains(client.Job.GetX(ctx, j.ID).Subtasks, "Stale projection") {
+		t.Fatal("unrelated details save rewrote recorded JSON")
+	}
+
+	raw := `[{"title":"Unreviewed task","completed":true}]`
+	pending := client.Job.Create().SetCompanyID(company).SetCustomerID(c.ID).SetJobType("Late import").SetSubtasks(raw).SaveX(ctx)
+	path = fmt.Sprintf("/jobs/%d", pending.ID)
+	for _, suffix := range []string{"", "/edit"} {
+		assertNotContains(t, requestBody(t, router, cookie, "GET", path+suffix, 200), "Unreviewed task")
+	}
+	in.Set("job_id", fmt.Sprint(pending.ID))
+	in.Set("subtasks", "[]")
+	masterPost(t, router, cookie, path, in, 303)
+	assertContains(t, requestBody(t, router, cookie, "GET", path+"/subtasks", 200), "Unreviewed task")
+}
+
 func TestSubtaskIdentityAndIndependentCompletionHTTP(t *testing.T) {
 	_, client, router, sessions, company, admin := permissionHTTPFixture(t)
 	ctx := context.Background()

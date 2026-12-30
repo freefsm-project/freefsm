@@ -172,12 +172,11 @@ func (h *JobHandler) Show(w http.ResponseWriter, r *http.Request) {
 		d.BillingType = ""
 	}
 	d.Visits = services.ParseVisits(j.Visits)
-	assignments, _ := h.svc.Assignments(r.Context(), j.ID)
-	if len(assignments) == 0 {
-		assignments = services.ParseAssignments(j.Assignments)
+	d.Assignments, err = h.svc.Assignments(r.Context(), j.ID)
+	if err != nil {
+		internalServerError(w, r, "list Job assignments", err)
+		return
 	}
-	d.Assignments = assignments
-	d.Subtasks = services.ParseSubtasks(j.Subtasks)
 	tags, _ := h.tagLinkSvc.ListForObject(r.Context(), u.CompanyID, objectref.New(objectref.TypeJob, j.ID))
 	var allTags []*ent.Tag
 	if canAttachTag(r, "job", id) {
@@ -199,6 +198,12 @@ func (h *JobHandler) Show(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req, ok := authorization.FromContext(r.Context()); ok {
+		targets, err := req.Service.FieldJobTargets(r.Context(), req.Actor, j.ID)
+		if err != nil {
+			jobRelationshipError(w, r, err)
+			return
+		}
+		d.Subtasks = targets.Subtasks
 		d.ContactReferences, err = req.Service.LinkedJobContacts(r.Context(), req.Actor, j.ID)
 		if err != nil {
 			jobRelationshipError(w, r, err)
@@ -871,9 +876,9 @@ func (h *JobHandler) formDataFromJob(ctx context.Context, companyID int64, j *en
 		fieldBaseline = string(encoded)
 		fieldValues = string(state.Values)
 	}
-	assignments, _ := h.svc.Assignments(ctx, j.ID)
-	if len(assignments) == 0 {
-		assignments = services.ParseAssignments(j.Assignments)
+	assignments, err := h.svc.Assignments(ctx, j.ID)
+	if err != nil {
+		return templates.JobFormPageData{}, fmt.Errorf("list Job assignments: %w", err)
 	}
 	assignmentUsers, err := h.userSvc.ListByIDsForCompany(ctx, companyID, assignmentUserIDs(assignments))
 	if err != nil {
@@ -881,21 +886,20 @@ func (h *JobHandler) formDataFromJob(ctx context.Context, companyID int64, j *en
 	}
 	// The single-select editor may show only an active, canonical member.
 	// Omit the control's value for archived or scalar-only evidence.
-	retainContact := d.ContactID != 0
-	if request, ok := authorization.FromContext(ctx); ok && retainContact {
-		links, err := request.Service.LinkedJobContacts(ctx, request.Actor, j.ID)
+	var targets authorization.FieldJobTargets
+	if request, ok := authorization.FromContext(ctx); ok {
+		targets, err = request.Service.FieldJobTargets(ctx, request.Actor, j.ID)
 		if err != nil {
 			return templates.JobFormPageData{}, err
 		}
-		for _, link := range links {
-			if link.ID == d.ContactID && !link.Archived {
-				retainContact = false
-				break
-			}
-		}
 	}
+	retainContact := d.ContactID != 0 && (targets.ContactID == nil || *targets.ContactID != d.ContactID)
 	if retainContact {
 		d.ContactID = 0
+	}
+	if d.AssetID != 0 && (targets.AssetID == nil || *targets.AssetID != d.AssetID) {
+		// filterJobFormChoices hides the missing selection and locks the control.
+		assets = nil
 	}
 	var pricing *templates.LineItemEditorData
 	if request, ok := authorization.FromContext(ctx); ok && request.Service.ParentFacet(ctx, request.Actor, "job", j.ID, "pricing.view") == nil {
@@ -930,7 +934,7 @@ func (h *JobHandler) formDataFromJob(ctx context.Context, companyID int64, j *en
 		BillingTypes:            services.JobBillingTypes,
 		ExistingVisitsJSON:      services.SerializeVisits(services.ParseVisits(j.Visits)),
 		ExistingAssignmentsJSON: serializeJobFormAssignments(assignments, assignmentUsers),
-		ExistingSubtasksJSON:    services.SerializeSubtasks(services.ParseSubtasks(j.Subtasks)),
+		ExistingSubtasksJSON:    services.SerializeSubtasks(targets.Subtasks),
 		CustomFields:            buildCustomFieldDisplay(defs, fieldValues),
 		FieldBaseline:           fieldBaseline,
 		Errors:                  map[string]string{},

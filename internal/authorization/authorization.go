@@ -63,6 +63,11 @@ type queryer interface {
 
 func principal(ctx context.Context, q queryer, a Actor, transitional bool) (Principal, error) {
 	p := Principal{Grants: []Grant{}, validScopes: map[Grant]bool{}}
+	if a.Channel == "maintenance" {
+		if err := checkMaintenanceCredential(ctx, q, a); err != nil {
+			return p, err
+		}
+	}
 	var legacy string
 	var enabled bool
 	var forcePasswordChange bool
@@ -295,9 +300,37 @@ func audit(ctx context.Context, tx pgx.Tx, a Actor, p Principal, permission stri
 // exactly one expected revision from the displayed review, preventing stale
 // editors from silently restoring a concurrently revoked grant.
 func (s *Service) SaveRole(ctx context.Context, a Actor, id int64, name string, grants []Grant, expectedRevision ...int64) (int64, error) {
+	return s.saveRole(ctx, a, id, name, grants, expectedRevision, nil)
+}
+
+// SavePendingRole binds even a new role to the exact catalog and account
+// inventory the reviewer saw. Editing a role invalidates its prior approvals.
+func (s *Service) SavePendingRole(ctx context.Context, a Actor, id int64, name string, grants []Grant, snapshot string) error {
+	_, err := s.saveRole(ctx, a, id, name, grants, nil, &snapshot)
+	return err
+}
+
+func (s *Service) saveRole(ctx context.Context, a Actor, id int64, name string, grants []Grant, expectedRevision []int64, pendingSnapshot *string) (int64, error) {
 	err := s.transaction(ctx, a, true, func(tx pgx.Tx, p Principal) error {
 		if !p.Protected {
 			return ErrForbidden
+		}
+		if pendingSnapshot != nil {
+			if p.Ready {
+				return ErrConflict
+			}
+			review, err := loadReview(ctx, tx, p)
+			if err != nil {
+				return err
+			}
+			if *pendingSnapshot != review.Snapshot {
+				return ErrConflict
+			}
+			for _, role := range review.Roles {
+				if role.ID == id {
+					expectedRevision = []int64{role.Revision}
+				}
+			}
 		}
 		if err := validateGrants(ctx, tx, grants); err != nil {
 			return err

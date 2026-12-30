@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -156,6 +157,61 @@ func TestShutdownInterruptsStalledUpload(t *testing.T) {
 	}
 }
 
+func TestShutdownPreservesJoinedFailure(t *testing.T) {
+	failure := errors.New("cleanup failed")
+	for _, tc := range []struct {
+		name    string
+		cleanup error
+		want    int
+	}{
+		{name: "cancellation alone"},
+		{name: "joined cleanup failure", cleanup: failure, want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				signals := make(chan os.Signal, 1)
+				signals <- syscall.SIGTERM
+				code := supervise(signals, shutdownBound, func(ctx context.Context, phase *processPhase) error {
+					phase.logger.Store(slog.New(slog.DiscardHandler))
+					<-ctx.Done()
+					err := ctx.Err()
+					if tc.cleanup != nil {
+						err = errors.Join(err, tc.cleanup)
+					}
+					result := serviceResult(ctx, fmt.Errorf("startup: %w", err))
+					if !errors.Is(result, tc.cleanup) {
+						t.Errorf("service result=%v, want %v", result, tc.cleanup)
+					}
+					return result
+				}, func(reason, phase string, code int) {
+					t.Errorf("unexpected %s during %s: %d", reason, phase, code)
+				})
+				if code != tc.want {
+					t.Fatalf("status=%d, want %d", code, tc.want)
+				}
+			})
+		})
+	}
+}
+
+func shutdownWorkers(control *instancecontrol.Control, refresh func() error) map[string]func(context.Context) error {
+	mail := services.NewControlledEmailService(nil, control)
+	documents := delivery.New(nil, "")
+	documents.SetInstanceControl(control)
+	documents.SetBeforeWork(refresh)
+	worker := &delivery.Worker{Service: documents}
+	// Nil pools make a claim reaching the DB a test failure instead of relying
+	// on timing observations about the absence of rows after stop.
+	return map[string]func(context.Context) error{
+		"delivery":      worker.Run,
+		"export":        func(ctx context.Context) error { return exports.Product(nil).Run(ctx, control, refresh) },
+		"lease billing": func(ctx context.Context) error { return authorization.New(nil).RunLeaseBilling(ctx, control, refresh) },
+		"recovery dispatch": func(ctx context.Context) error {
+			return services.NewPasswordResetService(nil).RunDispatch(ctx, mail, refresh)
+		},
+	}
+}
+
 func TestShutdownStopsWorkerClaims(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	stop()
@@ -164,23 +220,42 @@ func TestShutdownStopsWorkerClaims(t *testing.T) {
 		t.Fatal(err)
 	}
 	refresh := func() error { t.Fatal("stopped worker entered a new claim"); return nil }
-	mail := services.NewControlledEmailService(nil, control)
-	documents := delivery.New(nil, "")
-	documents.SetInstanceControl(control)
-	documents.SetBeforeWork(refresh)
-	worker := &delivery.Worker{Service: documents}
-	// Nil pools make a claim reaching the DB a test failure instead of relying
-	// on timing observations about the absence of rows after stop.
-	for name, run := range map[string]func() error{
-		"delivery":          func() error { return worker.Run(ctx) },
-		"export":            func() error { return exports.Product(nil).Run(ctx, control, refresh) },
-		"lease billing":     func() error { return authorization.New(nil).RunLeaseBilling(ctx, control, refresh) },
-		"recovery dispatch": func() error { return services.NewPasswordResetService(nil).RunDispatch(ctx, mail, refresh) },
-	} {
-		if err := run(); !errors.Is(err, context.Canceled) {
+	for name, run := range shutdownWorkers(control, refresh) {
+		if err := run(ctx); !errors.Is(err, context.Canceled) {
 			t.Errorf("%s: got %v, want cancellation", name, err)
 		}
 	}
+}
+
+func TestShutdownReleasesWorkerAdmission(t *testing.T) {
+	control, err := instancecontrol.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrapRouteAdmission(t, control)
+	synctest.Test(t, func(t *testing.T) {
+		var stop context.CancelFunc
+		refresh := func() error {
+			stop() // Already admitted, before the first database claim.
+			return context.Canceled
+		}
+		for name, run := range shutdownWorkers(control, refresh) {
+			ctx, cancel := context.WithTimeout(t.Context(), shutdownBound)
+			stop = cancel
+			err := run(ctx)
+			cancel()
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("%s: expected cancellation during refresh, got %v", name, err)
+			}
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), shutdownBound)
+		defer cancel()
+		release, err := control.Maintenance(ctx)
+		if err != nil {
+			t.Fatalf("cannot drain admission after workers stopped: %v", err)
+		}
+		release()
+	})
 }
 
 func admissionClosed(state string) bool {
@@ -240,5 +315,10 @@ func TestShutdownDuringStartupRecovery(t *testing.T) {
 			t.Fatalf("interrupted recovery leaked operation lock: %v", err)
 		}
 		unlock()
+		restart, err := control.ServiceLock()
+		if err != nil {
+			t.Fatalf("interrupted recovery blocked service restart: %v", err)
+		}
+		restart()
 	})
 }

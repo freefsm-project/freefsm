@@ -56,6 +56,7 @@ func (s *Service) SaveItem(ctx context.Context, a Actor, id int64, in ItemInput)
 				return errors.New("invalid tax rate")
 			}
 		}
+		var before, after json.RawMessage
 		if creating {
 			if in.Name == nil || in.Type == nil {
 				return errors.New("Item requires name and type")
@@ -64,17 +65,12 @@ func (s *Service) SaveItem(ctx context.Context, a Actor, id int64, in ItemInput)
 				return err
 			}
 		} else {
-			var exists bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM items WHERE id=$1 AND (company_id=$2 OR company_id IS NULL) AND deleted_at IS NULL)`, id, p.CompanyID).Scan(&exists); err != nil {
-				return err
-			}
-			if !exists {
-				return ErrNotFound
-			}
-		}
-		var before, after json.RawMessage
-		if !creating {
-			if err := tx.QueryRow(ctx, `SELECT to_jsonb(i) FROM items i WHERE id=$1`, id).Scan(&before); err != nil {
+			// Lock the eligible version for both the edit and its audit snapshot.
+			// An ownership change may have committed while we waited for the row.
+			if err := tx.QueryRow(ctx, `SELECT to_jsonb(i) FROM items i WHERE id=$1 AND (company_id=$2 OR company_id IS NULL) AND deleted_at IS NULL FOR UPDATE`, id, p.CompanyID).Scan(&before); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return ErrNotFound
+				}
 				return err
 			}
 		}
@@ -140,7 +136,7 @@ func (s *Service) SetItemArchived(ctx context.Context, a Actor, id int64, archiv
 			return ErrForbidden
 		}
 		var before, after json.RawMessage
-		if err := tx.QueryRow(ctx, `SELECT to_jsonb(i) FROM items i WHERE id=$1 AND (company_id=$2 OR company_id IS NULL)`, id, p.CompanyID).Scan(&before); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT to_jsonb(i) FROM items i WHERE id=$1 AND (company_id=$2 OR company_id IS NULL) FOR UPDATE`, id, p.CompanyID).Scan(&before); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound
 			}

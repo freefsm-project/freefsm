@@ -1,6 +1,7 @@
 'use strict';
 const {randomUUID}=require('node:crypto');
 const {ProtectedFieldClient,ProtectedStore}=require('./protected-field-client.cjs');
+const {validSubtaskIntent}=require('./subtasks-reference.cjs');
 const clone=x=>JSON.parse(JSON.stringify(x));
 const jobCategories=new Set(['job:new','job:travel_time','job:in_progress','job:pending','job:completed','job:canceled']);
 
@@ -155,8 +156,19 @@ class OfflineFieldClient extends ProtectedFieldClient {
   }
   stageSubtaskIn(s,job,subtask,completed,revision,dependencies){
    const record=s.cache[job],task=record?.subtasks?.find(v=>v.id===subtask);
-   if(typeof completed!=='boolean'||!task||typeof task.completed!=='boolean'||!revision||record.field_capabilities?.[completed?'subtask_complete':'subtask_reopen']!==true||task.completion_revision!==revision)throw Error('review_required');
+   if(!validSubtaskIntent(subtask,revision,completed)||!task||record.subtask_review_required!==false||typeof task.completed!=='boolean'||record.field_capabilities?.[completed?'subtask_complete':'subtask_reopen']!==true||task.completion_revision!==revision)throw Error('review_required');
    const id=randomUUID();s.pending[id]={job,subtask,family:'job.subtask',state:'pending',intent:{operation_id:id,subtask_id:subtask,completed,completion_revision:revision,occurred_at:new Date(this.now()).toISOString()},batch:{type:'job.subtask',target:job,depends_on:this.reviewedDependencies(dependencies)}};return id;
+  }
+  batchOperation(e,id){
+   const op=super.batchOperation(e,id);
+   if(e.family==='job.subtask'||op.type==='job.subtask'){
+    // Persisted work may predate stable identity. Never resolve a position
+    // against the latest snapshot or replace the captured revision.
+    if(e.family!=='job.subtask'||e.batch.type!=='job.subtask'||e.intent.operation_id!==id||!e.job||e.batch.target!==e.job||
+       e.intent.subtask_id!==e.subtask||!validSubtaskIntent(e.subtask,e.intent.completion_revision,e.intent.completed)||
+       ['operation_id','subtask_id','completed','completion_revision'].some(k=>Object.hasOwn(e.batch,k)))throw Error('reconciliation_or_review_required');
+   }
+   return op;
   }
   async stageStatus(job,status,revision,meaning,dependencies){return this.transaction(async s=>{await this.enforceOfflineAccessWindow(s);const id=this.stageStatusIn(s,job,status,revision,meaning,dependencies);await this.persist(s);return id;});}
   async stageSubtask(job,subtask,completed,revision,dependencies){return this.transaction(async s=>{await this.enforceOfflineAccessWindow(s);const id=this.stageSubtaskIn(s,job,subtask,completed,revision,dependencies);await this.persist(s);return id;});}
@@ -176,7 +188,7 @@ class OfflineFieldClient extends ProtectedFieldClient {
   });}
  async submit(id){return this.transaction(async s=>{
   await this.enforceOfflineAccessWindow(s);const e=s.pending[id];
-  if(!e||e.state!=='pending'||!e.intent||e.batch)throw Error('reconciliation_or_review_required');
+  if(!e||e.state!=='pending'||!e.intent||e.batch||e.family==='job.subtask')throw Error('reconciliation_or_review_required');
   if(e.retryNotBefore&&this.now()<e.retryNotBefore)throw Error('retry_after_required');
   await this.policy(s);
   e.state='unknown';await this.persist(s);

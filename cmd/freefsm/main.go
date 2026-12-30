@@ -48,25 +48,69 @@ func run(ctx context.Context, phase *processPhase) (result error) {
 	seedFlag := flag.Bool("seed", false, "seed demo data and exit")
 	recoverAdmin := flag.String("recover-admin", "", "reset an existing enabled Admin by email; read password and confirmation from stdin, then exit")
 	workflowPreflight := flag.String("workflow-preflight", "", "write pre-044 workflow evidence to a new restricted JSON file and exit")
+	// Returning an error from flag.Func echoes the supplied value and exits
+	// the process. Report action errors through run instead.
+	var actionErr error
+	var upgradeAction string
+	flag.Func("upgrade-review", "offline pre-076 review (private JSON stdin): review, save-role, approve-user, cutover, dispatch-review, approve-dispatch", func(action string) error {
+		if _, known := upgradeActionFields[action]; upgradeAction != "" || !known {
+			actionErr = errors.New("select exactly one upgrade review action")
+			return nil
+		}
+		upgradeAction = action
+		return nil
+	})
 	var credentialAction string
 	flag.Func("credentials", "operator SMTP credential maintenance: inventory, migrate (private JSON stdin), rotate, or verify-active; stop the service first", func(action string) error {
-		if action == "" {
-			return errors.New("select a credentials operation")
+		if credentialAction != "" || action == "" {
+			actionErr = errors.New("select a credentials operation exactly once")
+			return nil
+		}
+		if err := validateCredentialAction(action); err != nil {
+			actionErr = err
+			return nil
 		}
 		credentialAction = action
 		return nil
 	})
 	flag.Parse()
-	service := credentialAction == "" && !*migrateOnly && !*seedFlag && *recoverAdmin == "" && *workflowPreflight == ""
+	if actionErr != nil {
+		return actionErr
+	}
+	// An explicitly empty maintenance argument must never select service mode.
+	var missingArgument bool
+	flag.Visit(func(f *flag.Flag) {
+		if (f.Name == "recover-admin" || f.Name == "workflow-preflight") && f.Value.String() == "" {
+			missingArgument = true
+		}
+	})
+	if missingArgument {
+		return errors.New("-recover-admin and -workflow-preflight require nonempty arguments")
+	}
+	if upgradeAction != "" {
+		conflict := flag.NArg() != 0
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name != "config" && f.Name != "upgrade-review" {
+				conflict = true
+			}
+		})
+		if conflict {
+			return errors.New("-upgrade-review only accepts -config")
+		}
+	}
+	if flag.NArg() != 0 {
+		return errors.New("unexpected positional arguments")
+	}
+	service := upgradeAction == "" && credentialAction == "" && !*migrateOnly && !*seedFlag && *recoverAdmin == "" && *workflowPreflight == ""
 	if service {
 		// Losing the supervisor's logging pipe is not a request to terminate.
 		// One-shot commands retain normal Unix output-pipeline semantics.
 		signal.Ignore(syscall.SIGPIPE)
 	}
-	if *migrateOnly && (*seedFlag || *recoverAdmin != "" || *workflowPreflight != "" || credentialAction != "" || flag.NArg() != 0) {
+	if *migrateOnly && (*seedFlag || *recoverAdmin != "" || *workflowPreflight != "" || credentialAction != "") {
 		return errors.New("-migrate cannot be combined with another operation or positional arguments")
 	}
-	if credentialAction != "" && (*workflowPreflight != "" || *seedFlag || *recoverAdmin != "" || flag.NArg() != 0) {
+	if credentialAction != "" && (*workflowPreflight != "" || *seedFlag || *recoverAdmin != "") {
 		return errors.New("-credentials cannot be combined with another operation or positional arguments")
 	}
 	if *workflowPreflight != "" && (*seedFlag || *recoverAdmin != "") {
@@ -95,8 +139,8 @@ func run(ctx context.Context, phase *processPhase) (result error) {
 	}
 
 	var logWriter io.Writer = os.Stdout
-	if credentialAction != "" {
-		logWriter = os.Stderr // Reserve stdout for the secret-free JSON inventory.
+	if credentialAction != "" || upgradeAction != "" {
+		logWriter = os.Stderr // Reserve stdout for JSON.
 	}
 	if cfg.LogFile != "" {
 		if err := os.MkdirAll(filepath.Dir(cfg.LogFile), 0755); err != nil {
@@ -135,7 +179,9 @@ func run(ctx context.Context, phase *processPhase) (result error) {
 	if err != nil {
 		return err
 	}
-	if service {
+	// Every path that can migrate must exclude a running service, even while
+	// that service is idle and its operation lock is available.
+	if service || *migrateOnly || *seedFlag || upgradeAction != "" {
 		release, err := control.ServiceLock()
 		if err != nil {
 			return err
@@ -267,6 +313,10 @@ func run(ctx context.Context, phase *processPhase) (result error) {
 	if err := db.CheckMigrationSource(ctx); err != nil {
 		return err
 	}
+	if upgradeAction != "" {
+		// Keep admission closed until a separate successful migration/startup.
+		return runUpgradeReview(ctx, db, upgradeAction, os.Stdin, os.Stdout)
+	}
 	phase.set("migration")
 	if err := db.Migrate(ctx, database.MigrationFS()); err != nil {
 		slog.Error("database migrate", "error", err)
@@ -356,18 +406,8 @@ func run(ctx context.Context, phase *processPhase) (result error) {
 		Hook:    statusflow.NewAcceptanceHook(statusflow.New(db.Pool)),
 	}
 	srv := newHTTPServer(cfg.Addr, applicationHandler)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", srv.Addr)
+	listener, err := listenAfterRecovery(ctx, srv.Addr, startup.Finish)
 	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return errors.New("cannot bind FREEFSM_ADDR; check the TCP address, port availability and service permissions")
-	}
-	if err := startup.Finish(ctx); err != nil {
-		listener.Close()
 		return err
 	}
 	srv.BaseContext = func(net.Listener) context.Context { return workCtx }
@@ -414,6 +454,29 @@ func run(ctx context.Context, phase *processPhase) (result error) {
 		return errors.Join(err, shutdownErr)
 	}
 	return shutdownErr
+}
+
+// Listen itself accepts TCP handshakes, even before Serve. Finish verifies
+// installed state and replays pending activity first. A subsequent bind failure
+// leaves the verified installation open, as a successful -migrate would.
+func listenAfterRecovery(ctx context.Context, addr string, finish func(context.Context) error) (net.Listener, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := finish(ctx); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("cannot bind FREEFSM_ADDR; check the TCP address, port availability and service permissions")
+	}
+	return listener, nil
 }
 
 func openEntDB(dsn string) (*sql.DB, error) {

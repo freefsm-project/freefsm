@@ -7,6 +7,112 @@ making a fixture; it is not a database snapshot, mapping approval or test result
 
 ## Installed sources
 
+FreeFSM v1 supports direct upgrades from **v0.7.0** and **every earlier
+supported v1 release**. Cover both installations created on v0.7.0 and those
+successfully upgraded to it from earlier versions. Older pre-v1 installations
+must first reach v0.7.0; the v1 upgrade guarantee excludes that preliminary
+step. Retain published RC1 as a separate upgrade and rollback regression.
+
+Both beta installations reached v0.7.0 from earlier versions. Their earlier
+upgrade paths are unknown. Ledger order cannot reliably identify the originating
+version; v0.6.0 and v0.7.0 share frontier 053. One aggregate profile was
+accepted for synthetic fixture design. Neither installation nor its File bytes
+were independently verified. No further beta inventory is needed.
+
+### Phase 1: synthetic v0.5.7 → v0.7.0 predecessor
+
+**Unexecuted fixture design; both outcomes pending.** [`TestHistoricalPredecessorUpgrade`](../../cmd/freefsm/historical_predecessor_installation_test.go)
+uses v0.5.7 (`295598ff`) as a synthetic predecessor. It already includes
+workflow categories and leaves migrations 052 and 053 for the v0.7.0
+initializer (`4d0a97ee`). The test expects 53 ledger entries to become 55
+with the original entries intact. The supported direct upgrade starts at
+v0.7.0. This choice implies no earlier path for either beta installation.
+
+The [Moon Orchard seed](../../cmd/freefsm/testdata/v057_predecessor.sql)
+and test create one fictional company with four accounts, 15 Customers
+(one soft-deleted), seven contacts, 22 Locations, three Assets, 27 Jobs,
+30 assignments, one closed Time Entry and five Items. Four workflows have
+26 Status definitions, including three pending Job statuses. Two unpaid
+Job-linked Invoices have seven line items in total and one synthetic File
+each. The test compares selected records and on-disk File bytes across the
+v0.7.0 initialization, explicit migration attempts and retries.
+
+Both variants should refuse `-migrate` first for Asset association review
+and then for identity review, leaving the v0.7.0 ledger unchanged. Separate
+fixture-specific reviews retain two Job links and one placement with unknown
+dates and assign numbers and ownership to all three Assets. The test checks
+the stored review evidence, inherited ledger and stable checkpoint on retry:
+
+* **`matching`:** expect all migrations to complete and the dispatch inventory
+  to preserve both assignment representations for all 27 Jobs without approvals.
+* **`primary`:** marking one assignment on Job 1 as `primary` should require
+  Administrator review for that Job alone. Expect `076_job_dispatch` to roll
+  back on both attempts while earlier committed migrations remain in place.
+
+**Authorization activation stays pending in both variants.** Aster and Birch
+are frozen legacy approvers. Their proposed roles differ (Administrator and
+No permissions). Cedar's proposed role is No permissions and Dahlia's is
+Technician with no grants. The test expects no assigned memberships,
+authorization reviews or nonprotected grants. Neither legacy approver has
+an activated Administrator membership for dispatch review.
+
+These checks exclude ordinary startup, authenticated access, actual uploads
+and downloads, and rollback to the prior product. The fixture has no Projects,
+Estimates, Comments, Subtasks, payments, allocations, conversions or Deliveries.
+
+### Phase 3 working changes
+
+**Nonhistorical checks, integration `5ac2da6` plus working edits.**
+All 25 distinct focused roots passed without skips: 11 in `internal/database`,
+six in `internal/handlers`, four in `internal/authorization` and four in
+`cmd/freefsm`. An earlier handler build during implementation failed with
+`undefined: checkMaintenanceCredential`; the rerun passed. The helper set
+`FREEFSM_TEST_DATABASE_URL` for a restricted role over a Unix socket on an
+isolated, disposable PostgreSQL 18.3 instance. The runs were serial:
+
+```sh
+GOMAXPROCS=1 GOMEMLIMIT=750MiB GOPROXY=off timeout 120 go test -p=1 -parallel=1 -count=1 -timeout=60s -v ./internal/database -run '^(TestAssetCutoverRequiresIndependentReviewsAndRetainsObservations|TestAssetAssociationResumeAfterIdentityCheckpoint|TestCustomerCompanyMigration051BackfillsLegacySeedOwnershipIntegration|TestAssetIdentityReviewedUpgradePreservesReferences|TestAssetIdentityReviewRejectsStaleDuplicateAndChangedKnownMappings|TestAssetAssociationUpgradeRequiresNonDestructiveReview)$'
+GOMAXPROCS=1 GOMEMLIMIT=750MiB GOPROXY=off timeout 120 go test -p=1 -parallel=1 -count=1 -timeout=60s -v ./internal/database -run '^(TestJobDispatchUpgradeStopsAmbiguityAndPreservesSource|TestJobDispatchUpgradeReconcilesBothAssignmentSources|TestJobDispatchUpgradeRequiresBoundReadyApproval|TestDispatchApprovalPlanValidation|TestJobDispatchUpgradeStopsMalformedAssignmentEntries)$'
+GOMAXPROCS=1 GOMEMLIMIT=750MiB GOPROXY=off timeout 120 go test -p=1 -parallel=1 -count=1 -timeout=60s -v ./internal/handlers -run '^(TestAdministratorReviewedCutoverThroughProductionHTTP|TestAuthorizationReviewShowsDisabledAccountAndStaleApprovalHTTP|TestAssetAssociationHistoricalContextDoesNotReviveAPI|TestAssetAssociationHistoricalJobLinksHTTP|TestJobDispatchReviewedAtomicHTTP|TestJobDispatchCommitTimeAuthorityHTTP)$'
+GOMAXPROCS=1 GOMEMLIMIT=750MiB GOPROXY=off timeout 120 go test -p=1 -parallel=1 -count=1 -timeout=60s -v ./internal/authorization -run '^(TestReviewedUpgradeBlocksUnresolvedMappingsAndPreservesFacts|TestApprovalRejectsGrantsChangedAfterDisplayedReview|TestCutoverCannotApproveAnInvalidRecordedGrantSet|TestProtectedCatalogAndFreshDefaults)$'
+GOMAXPROCS=1 GOMEMLIMIT=750MiB GOPROXY=off timeout 120 go test -p=1 -parallel=1 -count=1 -timeout=60s -v ./cmd/freefsm -run '^(TestUpgradeReviewStrictInput|TestUpgradeReviewRequiresStoppedService|TestUpgradeReviewDispatchCheckpoint|TestApplicationAdmissionPrecedesEveryDatabaseRoute)$'
+```
+
+`go vet -p=1 ./internal/database` also passed. The checkpoint test called
+`runUpgradeReview` directly. Separate tests covered strict input, `run`
+rejecting a held service lock or combining review with `-migrate`, and
+admission checks before database routes. These runs did not exercise the
+full executable or native targets. Qualification remains paused.
+
+### Phase 4 working changes
+
+[Phase 4 commands and limits](../v1-ticket-109-evidence.md#phase-4-working-changes)
+cover 34 distinct nonhistorical roots on `5ac2da6` plus working edits, all
+passed without skips. Startup checks covered recovery before TCP bind and
+refusal of a malformed journal under unsupported build metadata. Destructive
+recovery, historical upgrades and service manager outcomes remain unqualified.
+Phase 5 remains paused.
+
+Check [Asset association
+snapshots](ownership.md#asset-review-snapshots) for company changes and stale
+reviews independently of Asset identity. Regenerate pending association
+reviews and preserve unknown dates. Check matching nonempty assignment JSON
+and require review for missing, partial or duplicate assignments, conflicting
+preserved IDs and name discrepancies in the Go runner. Malformed scalar entries
+in assignment arrays block even with approval. Preserve the original evidence
+and resolve them on the prior installation. Already recorded
+`076_job_dispatch` migrations do not run again.
+
+At the [pre-dispatch checkpoint](batches.md#dispatch-review-before-startup),
+check authenticated offline [account review and activation](../authorization-preflight.md)
+including disabled accounts, with ordinary traffic and workers stopped.
+Verify [dispatch approval](../job-dispatch.md) against the exact source,
+eligible protected reviewer and binding audit on retry. These checks cannot
+establish a historical upgrade, startup parity or rollback.
+
+### Historical source inventory
+
+Direct trials from tags before v0.7.0 are historical evidence only.
 The [#109 inventory](../v1-ticket-109-evidence.md#tagged-historical-source-inventory)
 pins the peeled commit and migration tree for **each** of these 23 pre-v1 tags.
 The frontier is the largest numeric prefix on that tag, not a replay recipe.
@@ -15,28 +121,34 @@ Equal frontiers can have different gaps, initializers, data and credentials.
 | Source tags | Frontier, in order | Historical controls and outstanding evidence |
 |---|---|---|
 | v0.1.0, v0.2.0 | 033, 034 | 19 workflow definitions in original pre-044 controls. v0.2.0 has dashboard layouts without the later invoiced-status peer at 032. |
-| v0.3.0, v0.3.1, v0.3.2, v0.3.3, v0.3.4, v0.3.5, v0.3.6 | 036, 036, 037, 038, 039, 039, 039 | 20 definitions including Invoiced; separate reviewed workflow and access decisions required. |
+| v0.3.0, v0.3.1, v0.3.2, v0.3.3, v0.3.4, v0.3.5, v0.3.6 | 036, 036, 037, 038, 039, 039, 039 | 20 definitions including Invoiced; these controls required separate workflow and access decisions. |
 | v0.4.0, v0.4.1, v0.4.2, v0.4.3 | 039, 041, 041, 041 | Same 20-definition limitation. No positive witness for redirecting a referenced duplicate Status on those installations. |
 | v0.5.0, v0.5.1, v0.5.2, v0.5.3, v0.5.4 | 045, 046, 047, 048, 049 | Original host demo recipes failed on first Job (23514); separate previous-installed controls succeeded. A's native v0.5.0 and v0.5.1 sources were partial; later inherited-File cases passed. |
 | v0.5.5, v0.5.6, v0.5.7, v0.6.0, v0.7.0 | 051, 051, 051, 053, 053 | Paired direct controls; pending authorization is not post-cutover access. Rich v0.7.0 remains blocked as described below. |
-| v1.0.0-rc.1 (`e25e34cd7bda74d2264269419744f260dee2e85d`) | 126_list_state | Only published prerelease in this inventory. 170 up files; current tree adds 126_online_execution_fence, 127 and 128. No earlier stable v1 in inventory. Recheck releases and add every new source before qualification. |
+| v1.0.0-rc.1 (`e25e34cd7bda74d2264269419744f260dee2e85d`) | 126_list_state | Only published prerelease in this inventory. 170 up files; current tree adds 126_online_execution_fence, 127 and 128. No earlier stable v1 in inventory. Recheck releases before qualification to include every earlier supported v1 release. |
 
 ### What was actually exercised
 
+* [Integration `5ac2da6`](../v1-ticket-109-evidence.md#integration-5ac2da6):
+  host lint and the full suite passed with 13 skipped test roots. Debian and
+  FreeBSD passed synthetic 043 controls in both modes, including authenticated
+  File checks after restart, and separate published RC1 cold rollback with a
+  File sentinel. The host memory guard stopped both Debian historical runs
+  (23 sources, then 13). Neither produced a qualifying result.
 * [Integration `2f1a0f4`](../v1-ticket-109-evidence.md#integration-2f1a0f4):
   on each OS, 13 fresh pre-044 sources refused unchanged pending review
   (include all 206 unused Status definitions among 258). Ten later sources
   upgraded with authorization pending. Fresh comparisons explained observed
   cell differences in 20 post-044 pairs across both OSes; earlier raw hashes
   remain unclassified. Populated v0.7.0 checks used separate installations.
-* [Synthetic 043 fixture](https://github.com/freefsm-project/freefsm/issues/111#issuecomment-8031092832):
+  These matrix, comparison and populated results apply only to `2f1a0f4`.
+* [Synthetic 043 fixture on `2f1a0f4`](https://github.com/freefsm-project/freefsm/issues/111#issuecomment-8031092832):
   the inherited Invoice File stayed unavailable pending activation. The
   Administrator reviewed three accounts individually. Both ordinary users
   shared a legacy label and could see the Invoice. In [both native modes](https://github.com/freefsm-project/freefsm/issues/111#issuecomment-8041567801)
   on both OSes, the reader with File Download received the original bytes
   (200) and the uploader without it received 403, including after restart
-  and fresh logins. Historical accounts still need independent review and
-  authenticated allow/deny checks.
+  and fresh logins. These decisions covered only the synthetic accounts.
 * [Integration and ticket builds](../v1-ticket-109-evidence.md#integration-and-ticket-builds):
   `fe7dfa8` passed combined host checks. On each native OS, `5ccc1a0` had
   10 direct upgrades to 173 entries and 13 pre-044 refusals without mappings.
@@ -217,7 +329,7 @@ rendering, authenticated access and SMTP.
   mixed binaries or an older binary on upgraded data. Verify prior login,
   files, links, money and absence of candidate-only writes on a separate
   destination. Product archive restore has separate build/schema and
-  session/mail rules. Exact-candidate native historical parity, full rollback,
+  session/mail rules. Exact-candidate native parity for supported sources, full rollback,
   destructive recovery ordering and release provenance remain open in
   [#109](https://github.com/freefsm-project/freefsm/issues/109) and
   [#112](https://github.com/freefsm-project/freefsm/issues/112).

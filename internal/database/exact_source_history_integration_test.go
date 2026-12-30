@@ -163,8 +163,43 @@ func TestExactSourceInstalledHistories(t *testing.T) {
 			// Execute the historical initializer AND its pinned dependencies. Current
 			// validation may evolve; it must never silently initialize old evidence.
 			dir := t.TempDir()
-			replacements := map[string]string{}
-			for _, path := range []string{"internal/database/workflow_preflight.go", "internal/database/asset_identity_preflight.go", "internal/database/vocabulary_preflight.go", "internal/customfields/preflight.go", "internal/customfields/values.go", "internal/customfields/catalog.go", "internal/customfields/references.go", "internal/customfields/cycles.go"} {
+			// Neither pin had Asset association review. Its current implementation
+			// depends on current workflow validation. -run still compiles every
+			// test, so isolate the child from candidate tests too, then restore
+			// the fixture helpers and their dependencies from the same pin.
+			// The parent uses the unmodified candidate for all upgrade checks.
+			pkg, err := filepath.Abs(".")
+			if err != nil {
+				t.Fatal(err)
+			}
+			replacements := map[string]string{
+				filepath.Join(pkg, "asset_association_preflight.go"): "",
+			}
+			packageEntries, err := os.ReadDir(pkg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range packageEntries {
+				if name := entry.Name(); strings.HasSuffix(name, "_test.go") && name != "exact_source_history_integration_test.go" {
+					replacements[filepath.Join(pkg, name)] = ""
+				}
+			}
+			for _, path := range []string{
+				"internal/database/workflow_preflight.go",
+				"internal/database/asset_identity_preflight.go",
+				"internal/database/vocabulary_preflight.go",
+				"internal/customfields/preflight.go",
+				"internal/customfields/values.go",
+				"internal/customfields/catalog.go",
+				"internal/customfields/references.go",
+				"internal/customfields/cycles.go",
+				"internal/database/file_ownership_migration_integration_test.go",
+				"internal/database/statusflow_migration_integration_test.go",
+				"internal/database/settlement_migration_integration_test.go",
+				"internal/database/asset_identity_migration_test.go",
+				"internal/database/tag_ownership_migration_integration_test.go",
+				"internal/database/workflow_preflight_test.go",
+			} {
 				old := historyGit(t, "show", pin+":"+path)
 				current, err := filepath.Abs(filepath.Join("../..", path))
 				if err != nil {

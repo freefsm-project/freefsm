@@ -82,15 +82,18 @@ func (db *DB) CheckMigrationSource(ctx context.Context) error {
 		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_class c
 			JOIN pg_attribute a ON a.attrelid=c.oid AND a.attname='name' AND a.attnotnull
 				AND a.atttypid IN ('text'::regtype,'varchar'::regtype)
+				AND a.attgenerated='' AND (a.atttypmod=-1 OR
+					a.atttypmod-4 >= (SELECT max(length(n)) FROM unnest($1::text[]) n))
 			JOIN pg_index i ON i.indrelid=c.oid AND i.indisunique AND i.indisvalid
 				AND i.indpred IS NULL AND i.indnkeyatts=1 AND i.indkey[0]=a.attnum
 			WHERE c.oid='schema_migrations'::regclass AND c.relkind='r'
-			AND c.relnamespace=current_schema()::regnamespace)`).Scan(&validLedger)
+			AND c.relpersistence='p' AND NOT row_security_active(c.oid)
+			AND c.relnamespace=current_schema()::regnamespace)`, files).Scan(&validLedger)
 		if err != nil {
 			return err
 		}
 		if !validLedger {
-			return errors.New("unsupported migration ledger: expected application table with unique migration name")
+			return errors.New("unsupported migration ledger: expected a durable, unfiltered application table with a unique migration name large enough for all migrations")
 		}
 		var unknown, initialized, usersApplied, legacyLocations, legacyItems bool
 		err = tx.QueryRow(ctx, `SELECT
@@ -236,6 +239,11 @@ func (db *DB) CheckMigrationSource(ctx context.Context) error {
 func checkMigrationMarkers(ctx context.Context, tx pgx.Tx, gaps []string) error {
 	var migration, marker string
 	err := tx.QueryRow(ctx, `WITH typed_columns(m,relation,col,typ,required) AS (VALUES
+			('012_smtp_settings','company_settings','smtp_host','text',true),
+			('012_smtp_settings','company_settings','smtp_port','integer',true),
+			('012_smtp_settings','company_settings','smtp_user','text',true),
+			('012_smtp_settings','company_settings','smtp_password','text',true),
+			('012_smtp_settings','company_settings','smtp_from','text',true),
 			('126_list_state','list_states','company_id','bigint',true),
 			('126_list_state','list_states','user_id','bigint',true),
 			('126_list_state','list_states','list_key','text',true),
@@ -303,6 +311,12 @@ func checkMigrationMarkers(ctx context.Context, tx pgx.Tx, gaps []string) error 
 				AND i.indisunique AND i.indisvalid AND i.indimmediate AND i.indpred IS NULL
 				AND i.indnkeyatts=3 AND a.attname IN ('company_id','user_id','list_key')
 			GROUP BY i.indexrelid HAVING count(*)=3
+		) AND NOT EXISTS (
+			-- Without a conflict target PostgreSQL checks every write-ready
+			-- unique or exclusion index, even alongside an immediate identity.
+			SELECT FROM pg_index i
+			WHERE i.indrelid=to_regclass(format('%I.list_states',current_schema()))
+				AND i.indisready AND (i.indisunique OR i.indisexclusion) AND NOT i.indimmediate
 		)
 		UNION ALL
 		SELECT '126_online_execution_fence','online_execution_fence_identity',
@@ -313,7 +327,7 @@ func checkMigrationMarkers(ctx context.Context, tx pgx.Tx, gaps []string) error 
 	)
 	SELECT migration,marker FROM markers LEFT JOIN schema_migrations ON name=migration
 	WHERE present IS NULL OR (name IS NOT NULL AND NOT present) OR (migration=ANY($1::text[]) AND present)
-		OR (name IS NULL AND migration IN ('126_online_execution_fence','127_restore_email_policy','128_operation_recovery_epoch') AND present)
+		OR (name IS NULL AND migration IN ('012_smtp_settings','126_online_execution_fence','127_restore_email_policy','128_operation_recovery_epoch') AND present)
 	-- Report a missing routine before a malformed default that depends on it.
 	ORDER BY migration,present NULLS LAST,marker LIMIT 1`, gaps).Scan(&migration, &marker)
 	if errors.Is(err, pgx.ErrNoRows) {

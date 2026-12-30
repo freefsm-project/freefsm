@@ -1,6 +1,8 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
+const {randomUUID}=require('node:crypto');
+const {SubtaskReference}=require('../reference/subtasks-reference.cjs');
 const {DeliveryClient}=require('../reference/delivery-client.cjs');
 const {CommercialClient}=require('../reference/commercial-client.cjs');
 const {OfflineFiles}=require('../reference/offline-files-client.cjs');
@@ -120,17 +122,43 @@ test('a missing commercial parent erases sibling anchors before another sync',as
  for(const key of [id,sibling])for(const field of ['intent','target','customer','batch','reviewed'])assert.equal(pending[key][field],undefined);
 });
 
+test('checklist staging and queued operations refuse positional or unreviewed identity',async()=>{
+ const revision=randomUUID(),id=randomUUID();
+ const job={id:'job',field_capabilities:{subtask_complete:true},subtask_review_required:true,
+  subtasks:[{id,completed:false,completion_revision:revision},{id:'1',completed:false,completion_revision:revision}]};
+ const client=await fixture(OfflineFiles,{jobs:[job]});
+ await client.synchronize();
+ await assert.rejects(client.stageSubtask('job',id,true,revision,[]),/review_required/);
+ job.subtask_review_required=false;
+ await client.synchronize();
+ await assert.rejects(client.stageSubtask('job','1',true,revision,[]),/review_required/);
+ const key=await client.stageSubtask('job',id,true,revision,[]);
+ const queued=(await client.view()).pending[key];
+ assert.equal(client.batchOperation(queued,key).completion_revision,revision);
+ for(const change of [{target:'another-job'},{completion_revision:randomUUID()}]){
+  assert.throws(()=>client.batchOperation({...queued,batch:{...queued.batch,...change}},key),/reconciliation_or_review_required/);
+ }
+ for(const change of [{subtask_id:'1'},{subtask_id:randomUUID()},{completion_revision:null}]){
+  const legacy={...queued,intent:{...queued.intent,...change}};
+  assert.throws(()=>client.batchOperation(legacy,key),/reconciliation_or_review_required/);
+ }
+ const reference=new SubtaskReference(()=>assert.fail('unexpected request'),()=>true);
+ assert.throws(()=>reference.stage('job',job.subtasks[1],true),/invalid_intent/);
+ assert.equal(reference.pending.size,0);
+});
+
 test('Job visibility alone cannot recover removed targets or revoked field and File actions',async()=>{
+ const task=randomUUID(),revision=randomUUID();
  const file={id:'file',object_type:'job',object_id:'5',revision:'old',capabilities:{rename:true,remove:true}};
  const job={id:'job',files:[file],field_capabilities:{subtask_complete:true,status:true},
-  subtasks:[{id:'task',completed:false,completion_revision:'old'}],
+  subtask_review_required:false,subtasks:[{id:task,completed:false,completion_revision:revision}],
   status_revision:'old',status_definitions:[{id:'open',category:'job:new',meaning_revision:'old'}],
   custom_fields:{can_edit:true,definitions:[{id:1},{id:2}],revisions:{1:'a',2:'b'}}};
  const server={jobs:[job],notes:{can_edit_notes:true,notes_revision:'a'},capabilities:{grants:[]}};
  const client=await fixture(OfflineFiles,server);
  await client.synchronize();await client.readNotes('job');
  const lost=[await client.stage('job','private'),await client.stageFields('job',[{definition_id:1,value:'private'}],[]),
-  await client.stageSubtask('job','task',true,'old',[]),await client.stageStatus('job','open','old','old',[]),
+  await client.stageSubtask('job',task,true,revision,[]),await client.stageStatus('job','open','old','old',[]),
   await client.stageFileMutation('job','file','rename','private',[])];
  const remove=await client.stageFileMutation('job','file','remove',undefined,[]);
  const retained=await client.stageFields('job',[{definition_id:2,value:'original'}],[]);

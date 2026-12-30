@@ -46,7 +46,7 @@ intent; reconcile unknown outcomes first.
 | Representation | Browser and authenticated request | Field API and sync | Worker, report, export and history consumers |
 |---|---|---|---|
 | Workflow / Job lifecycle | `status_settings`, `status_control`, `jobs_show`; `handlers/{status_settings,statusflow,jobs,job_execution}.go`, `statusflow/{statusflow,intent}.go`, `authorization/{job_execution,job_lifecycle,job_planning}.go`. Creation selects New. Explicit transitions only; Completed/Canceled remain actionable. Archive (`deleted_at`) is read-only; reopening checks historical links. | `api/v1/{jobs,job_execution,commercial}.go`, Status intents + record/meaning revisions, `authorization/job_field_sync.go`; no settings write. | `delivery/worker.go`, `statusflow/` acceptance hooks consume document intent, never advance Jobs. `services/dashboard_{work,drilldown}.go`, `authorization/workload.go`, `handlers/schedule_state.go`, `exports/{jobs,workload,master_records,documents,estimate_cohorts}.go` use category for completion/overdue/cohorts, not closure. Preserve definition audit and record activity separately. |
-| Checklist | `jobs_{form,show,subtasks}`, `handlers/{jobs,subtasks}.go`, `services/{job,jobvisit}.go`, `authorization/{subtask_review,subtasks}.go`. Planning preserves IDs; completion/reopen uses independent revision. | `api/v1/jobs.go` list/detail DTOs use `FieldJobTargets` → `currentChecklist` in `authorization/{field_job_links,subtasks}.go`. Only active `job_subtasks` supply entries; pending review returns an empty list and review flag. `api/v1/{jobs,subtasks}.go`: UUID PATCH, receipts, ordered sync and tombstones. `services/api_mutation.go` positional entry point denies. | No dedicated checklist report or worker found. Retain `subtask_history`, removed rows, `subtask_operation_receipts` and activity exports. `jobs.subtasks` still feeds web forms, planning comparisons and late-import review detection; **do not drop**. |
+| Checklist | `jobs_{form,show,subtasks}`, `handlers/{jobs,subtasks}.go`, `services/{job,jobvisit}.go`, `authorization/{subtask_review,subtasks}.go`. Planning preserves IDs; completion/reopen uses independent revision. | `api/v1/jobs.go` list/detail DTOs use `FieldJobTargets` → `currentChecklist` in `authorization/{field_job_links,subtasks}.go`. Only active `job_subtasks` supply entries; pending review returns an empty list and review flag. `api/v1/{jobs,subtasks}.go`: UUID PATCH, receipts, ordered sync and tombstones. `services/api_mutation.go` positional entry point denies. | No dedicated checklist report or worker found. Retain `subtask_history`, removed rows, `subtask_operation_receipts` and activity exports. `jobs.subtasks` still feeds late-import review detection and is refreshed by `projectSubtasks`; **do not drop**. |
 | Planning, schedule, assignment, pricing | `jobs_form`, `job_{contacts,assets,links,dispatch}`, `schedule`; `handlers/{jobs,job_dispatch,schedule_projection}.go`, `services/job.go`, `authorization/job_{contacts,assets,links,dispatch}.go`. Both legacy occurrence POSTs deny access. | Job context, assignment visibility, schedule and separately authorized pricing via `api/v1/{jobs,job_pricing}.go`, `authorization/{job_master_context,job_sync_model}.go`; no dispatch/planning mutation. | `services/dashboard_work.go`, `authorization/{schedule,workload,job_operational_exports}.go`, `exports/{jobs,workload,master_records}.go` plus dispatch reviews and activity. Retain singular mirrors, JSON, visits and role-label inventory until form and export reads are reconciled. |
 | Field Notes | `job_execution`, `handlers/job_execution.go`, `authorization/job_execution.go`; no web occurrence copy. | `api/v1/job_execution.go`, `/jobs/{id}/field-notes` and `/history`, `authorization/job_field_sync.go`; stale independent revision conflicts. | No separate notes worker/report identified. Notes history, audit, operational activity and authorized history export must distinguish baseline and attributed edits. |
 | Typed/shared fields | `custom_fields_{admin,widget}`, `handlers/{custom_fields,field_values,job_field_values,historical_fields,field_conversion_preview}.go`, `services/field_transaction.go`, `customfields/{values,references,cycles}.go`, `conversion/{fields,preview,reviewed}.go`. | `api/v1/{custom_fields,commercial,conversion,pdf}.go`, `authorization/{field_reconciliation,job_custom_field_sync}.go`; Job patches distinct from whole-commercial revision. Pairing configuration/review web only. | `authorization/{discovery_sql,pdf_field,pdf_versions,lease_billing_worker}.go`: searchable active fields, selected PDF output and generated Invoice inputs. Preserve cycle snapshots, review evidence, PDFs and frozen Delivery bytes. Fixed CSV schemas in `exports/` are not a backup of arbitrary field JSON. |
@@ -64,6 +64,30 @@ pre-restore rollback before reopening workers. A prior binary needs its own
 matching pre-upgrade database/files and external keys, not a down migration.
 After restore require fresh authentication, resync and explicit uncertain-work
 review; a lost post-backup receipt proves nothing.
+
+### Phase 2 source trace (5ac2da6 plus working edits)
+
+At `5ac2da6`, `handlers/jobs.go` read checklist JSON for Show and Edit and
+fell back to assignment JSON on an empty or failed row lookup. Both now read
+`FieldJobTargets` and `JobService.Assignments`; a failed lookup stops rendering.
+`SaveChecklistPlanning` compares displayed identity, title, order and completion
+state/revision against `currentChecklist` in the details transaction. An unchanged
+form leaves the JSON and history alone. Pending rows remain available through
+protected review; the general editor receives no executable entries.
+
+`services/job.go` previously compared submissions to `jobs.assignments` before
+calling `JobPlanningFacets`, then replaced relationships even on equality.
+An exact echo could therefore create or remove assignments after drift.
+Details now ignores an empty list only when `job_assignments` is empty;
+other assignment submissions hit the existing grant and dispatch conflict
+checks. `authorization/job_dispatch.go` remains the reviewed writer. Keep
+the JSON, review inventory and relationship IDs, including disabled assignees.
+The retired occurrence service below still reads both projections.
+
+New regression locators:
+`TestSubtaskWebPlanningIgnoresLegacyProjectionHTTP` and
+`TestJobDispatchDetailsIgnoreStaleAssignmentProjectionHTTP` in
+`handlers/{subtasks,job_dispatch}_integration_test.go`.
 
 ## Evidence and unresolved work
 

@@ -1,6 +1,6 @@
 # Migration batch ledger (#111)
 
-Baseline `28d2b88`: **173** [up migrations](../../internal/database/migrations),
+Source baseline `5ac2da6`: **173** [up migrations](../../internal/database/migrations),
 through `128_operation_recovery_epoch`. Each code span below is a complete
 `schema_migrations.name` (append `.up.sql` for the file). Peers are separate
 transactions. There is no 080. “Installed” means that exact checkpoint
@@ -13,6 +13,14 @@ An older installation may have only a subset, or different SQL under the
 same names. The [runner](../../internal/database/database.go) skips recorded
 names, not hashes. Inspect both source and destination; never assume a
 revised historical file ran again.
+
+[Phase 4 working changes](../v1-ticket-109-evidence.md#phase-4-working-changes)
+require a permanent, unfiltered ledger with a unique, nongenerated name
+wide enough for every checkpoint. The runner verifies `INSERT ... RETURNING`,
+flushes deferred constraints and rereads the checkpoint before committing
+each step. A missing or renamed checkpoint rolls back that step. Preflight
+checks the five SMTP column mappings against 012; credential checks require
+unfiltered access to `company_settings`.
 
 ## Original representations and installed transitions
 
@@ -61,6 +69,47 @@ revised historical file ran again.
 | `118_lease_billing_dispositions`, `119_lease_pending_reconciliation`, `120_lease_coverage_events`, `121_lease_notice_history`, `122_lease_fact_corrections`, `123_lease_billing_revisions`, `124_lease_manual_adjustments` | Distinguish non-owed periods, pending reconciliation, coverage and notice events, corrections, billing revisions and explicit manual adjustments. Retained projections are not invented events. No synthetic link from ordinary Invoices. |
 | `125_service_entry_batch_receipts`, `126_list_state` | Service Entry batch outcomes and independent per-user list query/revision. Reset tombstone is not a permission, audit event or saved-view grant. |
 | `126_online_execution_fence`, `127_restore_email_policy`, `128_operation_recovery_epoch` | Opt-in execution token/fence; separate restore-mail policy and completion marker with startup import; admissions observe the current epoch at cutover, not a purported event-time epoch. |
+
+## Dispatch review before startup
+
+**Phase 3 working changes.** [Startup](../../cmd/freefsm/main.go) runs migrations
+before serving `/settings/authorization`. If dispatch review stops migration,
+verify the exact ledger checkpoint immediately before `076_job_dispatch`.
+Keep the installation isolated with ordinary traffic and workers stopped.
+
+1. If authorization is pending, use [authenticated offline maintenance](../authorization-preflight.md).
+   Migration 055 froze legacy `admin` IDs for transitional review and left
+   memberships unset. Review every account explicitly, including the reviewer
+   and disabled users, then activate the reviewed memberships.
+2. After activation, an active, same-company protected Administrator with no
+   forced password change must authenticate for [dispatch review](../job-dispatch.md).
+   Neither legacy approver nor Deployment Operator status suffices. Review
+   the exact Job and assignment rows ordered by relationship ID. The approval
+   and its audit commit together. The runner checks the latest maintenance
+   audit for the Job against the reviewer, Role and digest binding the Job ID,
+   source, plan, reviewer, review time and reason.
+3. Retry migration under maintenance. [076 SQL](../../internal/database/migrations/076_job_dispatch.up.sql)
+   rechecks source, reviewer eligibility and plan. Stop on stale or missing
+   evidence. Never seed memberships, write raw approvals or bypass migration.
+
+**SQL checks.** The inventory flags unknown zones for dated Jobs, invalid
+intervals or arrival windows, visits and nonempty assignment labels. For
+nonempty `jobs.assignments`, it flags non-arrays and checks each entry for a
+matching `job_assignments` user ID, a nonempty role or unexpected keys. This
+comparison runs from JSON to rows only. Approved plans must retain relational
+assignees and resolvable JSON `user_id` values. The migration preserves the
+source and rebuilds the display JSON from the relationships.
+
+**Go runner.** [Dispatch preflight](../../internal/database/dispatch_preflight.go)
+compares IDs in both directions before applying 076. Missing or partial
+assignments, duplicate entries, conflicting `preserved_user_id` values and
+recorded names that disagree with the user require review. Matching nonempty
+JSON alone needs no approval. Keep `preserved_user_id` as original form
+metadata. A conflict requires human review but never requires adding that
+person as an assignee. Plans require unique numeric assignee IDs and absolute
+RFC 3339 timestamps for instants. Never infer authority or a primary assignee
+from the projection.
+These checks do not rerun an already recorded `076_job_dispatch`.
 
 ## Cross-cutting consumer and review gates
 

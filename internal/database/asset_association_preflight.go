@@ -21,23 +21,65 @@ type AssetAssociationReview struct {
 	Reason                     string          `json:"reason"`
 	AdministratorReviewed      bool            `json:"administrator_reviewed"`
 	RetainObservedUnknownDates bool            `json:"retain_observed_unknown_dates"`
+	// Computed only from live inventory, never supplied by the reviewer.
+	cutoverSnapshot string
+}
+
+// 050/051 fill NULL Asset companies from the Customer. 051 also fills NULL
+// Customer and Job companies in a single-company installation. Show both the
+// observation and expected result; only the locked recheck uses the latter.
+const assetAssociationEvidenceSQL = `
+WITH sole AS (SELECT min(id) AS id FROM companies HAVING count(*)=1),
+observations AS (
+ SELECT a.*, coalesce(a.company_id, CASE WHEN $1 THEN coalesce(c.company_id, (SELECT id FROM sole)) END) AS expected_company
+ FROM assets a LEFT JOIN customers c ON c.id=a.customer_id
+), links AS (
+ SELECT j.*, coalesce(j.company_id, CASE WHEN $1 THEN (SELECT id FROM sole) END) AS expected_company
+ FROM jobs j WHERE j.asset_id IS NOT NULL
+)
+SELECT coalesce(jsonb_agg(jsonb_build_object(
+ 'asset_id',a.id,'customer_id',a.customer_id,'location_id',a.location_id,
+ 'company_id',CASE WHEN $2 THEN a.expected_company ELSE a.company_id END,
+ 'cutover_company_id',a.expected_company,
+ 'effective_date',NULL,'review','Unknown historical dates and ambiguous earlier transitions; preserve observed facts',
+ 'job_links',coalesce((SELECT jsonb_agg(jsonb_build_object(
+   'job_id',j.id,'customer_id',j.customer_id,
+   'company_id',CASE WHEN $2 THEN j.expected_company ELSE j.company_id END,
+   'cutover_company_id',j.expected_company,
+   'cross_customer',j.customer_id IS DISTINCT FROM a.customer_id,'effective_date',NULL
+ ) ORDER BY j.id) FROM links j WHERE j.asset_id=a.id),'[]')
+) ORDER BY a.id),'[]') FROM observations a`
+
+func associationSnapshot(evidence json.RawMessage) string {
+	sum := sha256.Sum256(evidence)
+	return hex.EncodeToString(sum[:])
 }
 
 func assetAssociationInventory(ctx context.Context, tx pgx.Tx) (AssetAssociationReview, error) {
 	out := AssetAssociationReview{Evidence: json.RawMessage(`[]`)}
-	var exists bool
-	if err := tx.QueryRow(ctx, `SELECT to_regclass('assets') IS NOT NULL`).Scan(&exists); err != nil {
+	var exists, ledger, backfill bool
+	if err := tx.QueryRow(ctx, `SELECT to_regclass('assets') IS NOT NULL, to_regclass('schema_migrations') IS NOT NULL`).Scan(&exists, &ledger); err != nil {
 		return out, err
 	}
 	if exists {
-		if err := tx.QueryRow(ctx, `SELECT coalesce(jsonb_agg(jsonb_build_object('asset_id',a.id,'customer_id',a.customer_id,'location_id',a.location_id,
-   'effective_date',NULL,'review','Unknown historical dates and ambiguous earlier transitions; preserve observed facts',
-   'job_links',coalesce((SELECT jsonb_agg(jsonb_build_object('job_id',j.id,'customer_id',j.customer_id,'cross_customer',j.customer_id IS DISTINCT FROM a.customer_id,'effective_date',NULL) ORDER BY j.id) FROM jobs j WHERE j.asset_id=a.id),'[]')) ORDER BY a.id),'[]') FROM assets a`).Scan(&out.Evidence); err != nil {
+		if ledger {
+			if err := tx.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM schema_migrations WHERE name='051_customer_company_backfill')`).Scan(&backfill); err != nil {
+				return out, err
+			}
+		}
+		if err := tx.QueryRow(ctx, assetAssociationEvidenceSQL, backfill, false).Scan(&out.Evidence); err != nil {
 			return out, err
 		}
 	}
-	sum := sha256.Sum256(out.Evidence)
-	out.Snapshot = hex.EncodeToString(sum[:])
+	out.Snapshot = associationSnapshot(out.Evidence)
+	out.cutoverSnapshot = out.Snapshot
+	if backfill && string(out.Evidence) != "[]" {
+		var projected json.RawMessage
+		if err := tx.QueryRow(ctx, assetAssociationEvidenceSQL, true, true).Scan(&projected); err != nil {
+			return out, err
+		}
+		out.cutoverSnapshot = associationSnapshot(projected)
+	}
 	return out, nil
 }
 
@@ -62,9 +104,11 @@ func loadAssetAssociationReview(inventory AssetAssociationReview) (AssetAssociat
 	if err = json.Unmarshal(data, &review); err != nil {
 		return inventory, fmt.Errorf("invalid Asset association review")
 	}
-	if review.Snapshot != inventory.Snapshot || !review.AdministratorReviewed || !review.RetainObservedUnknownDates || strings.TrimSpace(review.Reviewer) == "" || strings.TrimSpace(review.Reason) == "" {
+	if review.Snapshot != inventory.Snapshot || !sameWorkflowEvidence(review.Evidence, inventory.Evidence) ||
+		!review.AdministratorReviewed || !review.RetainObservedUnknownDates || strings.TrimSpace(review.Reviewer) == "" || strings.TrimSpace(review.Reason) == "" {
 		return inventory, fmt.Errorf("Asset association review is stale, incomplete or lacks Administrator approval")
 	}
 	review.Evidence = inventory.Evidence
+	review.cutoverSnapshot = inventory.cutoverSnapshot
 	return review, nil
 }

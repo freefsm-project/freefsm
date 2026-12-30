@@ -2,8 +2,10 @@
 
 Before changing the installed binary, record its version and checksum, the active
 service definition and identity, and the configuration and storage paths it uses.
-Schedule an exclusive maintenance window. Stop the verified service and take a
-consistent pre-upgrade database and file backup. Retain the previous executable,
+Schedule exclusive maintenance. Follow the platform checks below before stopping
+the service. Block traffic, disable automatic restarts and stop all workers and
+other writers. Back up the database, uploads and matching persistent state
+(`FREEFSM_STATE_DIR`, including recovery evidence) together. Retain the previous executable,
 service files, configuration, and matching external keys privately with their
 ownership and permissions. Verify that this set can be restored together.
 
@@ -31,10 +33,48 @@ ownership and permissions. Verify that this set can be restored together.
   `sudo sh deploy/freebsd/qualify-rc.sh` on a disposable guest to exercise
   the actual rc.subr lifecycle with scratch processes.
 
-If installation or migration fails, keep traffic and workers stopped. Inspect the
-failure before retrying. Installer checks do not make file replacement and
-database migration one transaction. To roll back, restore the previous executable
-and service definition **with the compatible pre-upgrade database, files,
+## Migration and retry
+
+Stop the service before running `freefsm -config /path/to/config -migrate`
+as the service identity with the instance's settings. Explicit migration and
+the service use the same exclusive lock in `FREEFSM_STATE_DIR`. This coordinates
+only processes using that lock and directory. Do not rely on it across versions.
+
+On failure keep maintenance in place. Earlier migrations
+may have committed. Inspect the reported checkpoint before retrying:
+
+- **Ledger or schema mismatch:** verify the database, search path, full
+  [migration names](../docs/v1-cutover/batches.md) and installed schema against
+  the source backup. Restore a consistent source if necessary. Never edit
+  `schema_migrations` to skip a refusal.
+- **Missing or stale mapping:** obtain fresh [cutover evidence](../docs/v1-cutover/README.md)
+  from this installation and have the mappings reviewed. At the exact checkpoint
+  before `076_job_dispatch`, use `-upgrade-review` for pending
+  [authorization activation](../docs/authorization-preflight.md#offline-review-before-job-dispatch),
+  then [Job dispatch review](../docs/job-dispatch.md#offline-dispatch-review).
+  Use authenticated private JSON stdin and protect stdout. Locks release
+  between commands; keep writers stopped throughout.
+- **SMTP key or credential failure:** closed admission or a pending recovery
+  journal can block credential inventory. Restore the original compatible key
+  ring and retry normal recovery with `-migrate` on the same database, uploads
+  and state directory. Run [credential inventory](../docs/mail-map-integrations.md#operator-keys-and-credentials)
+  when permitted. Preserve the journal and recovery evidence; never force
+  admission or overwrite unreadable credentials.
+- **Insufficient privileges:** verify the configured application role, schema
+  ownership, migration rights and unfiltered access to required rows. Correct
+  the missing access without switching to a superuser.
+
+Rerun `-migrate` after correction. Verify the ledger and data, then start the
+service. Recovery and installed-state verification finish before TCP bind.
+If binding then fails, admission stays open but that process starts no workers.
+Keep other writers stopped, correct `FREEFSM_ADDR` or the port conflict and
+restart. Check a fresh request and [reconcile interrupted work](README.md#stopping-the-service)
+before restoring traffic and automatic restarts.
+
+## Rollback
+
+With all processes stopped, restore the previous executable and service
+definition **with the matching pre-upgrade database, uploads, persistent state,
 configuration and keys**. Verify service ownership and the restored data before
 reopening access; running the previous binary against a migrated database is
 not a rollback.

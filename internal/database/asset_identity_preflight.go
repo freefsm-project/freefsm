@@ -84,7 +84,8 @@ func loadAssetIdentityReview(inventory AssetIdentityReview) (AssetIdentityReview
 	if err = json.Unmarshal(data, &review); err != nil {
 		return inventory, fmt.Errorf("invalid Asset identity review")
 	}
-	if review.Snapshot != inventory.Snapshot || len(review.Resolutions) != len(facts) || strings.TrimSpace(review.Reviewer) == "" || strings.TrimSpace(review.Reason) == "" {
+	if review.Snapshot != inventory.Snapshot || !sameWorkflowEvidence(review.Evidence, inventory.Evidence) ||
+		len(review.Resolutions) != len(facts) || strings.TrimSpace(review.Reviewer) == "" || strings.TrimSpace(review.Reason) == "" {
 		return inventory, fmt.Errorf("Asset identity review is stale, incomplete or unattributed")
 	}
 	known := map[string]int{}

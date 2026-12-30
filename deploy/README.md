@@ -16,21 +16,28 @@ not a declaration that every later major has been release-validated.
 See the [current evidence ledger](../docs/v1-ticket-107-evidence.md) for supporting
 observations and remaining gates.
 
+For an existing installation, follow the [native upgrade and rollback
+preflight](native-upgrade-preflight.md) before replacing the binary.
+
 ## Stopping the service
 
 The application has **30 seconds from the first SIGTERM or SIGINT to process
 exit**, including signals during startup recovery or migration. It stops
 admitting requests and worker claims, cancels outstanding work, and waits for
-handlers, workers and cleanup under that same bound. A clean stop exits 0.
+handlers, workers and cleanup under that same bound. A clean service stop
+exits 0. Cancellation accompanied by another failure (such as cleanup) exits 1.
+An interrupted, unfinished one-shot command also reports failure.
 Bound exhaustion exits 124; a second termination signal forces immediate exit
-(130 for SIGINT, 143 for SIGTERM). A forced or exhausted exit writes its outcome
-to service stderr and the configured application log independently. SIGKILL
+(130 for SIGINT, 143 for SIGTERM). Forced and timeout diagnostics to service
+stderr and the configured application log are independently best effort. SIGKILL
 cannot produce an application diagnostic. Give the application its full stop
 interval before external escalation.
 
 A lost response is not evidence of a failed commit. On restart, interrupted
 destructive restore is resolved before migration, workers or ordinary access;
-durable worker claims use their existing recovery rules.
+durable worker claims use their existing recovery rules. Before retrying,
+reconcile records and operation receipts, check export status and review
+Delivery attempts and leases. An interrupted SMTP handoff can remain ambiguous.
 
 ## Intended release support matrix
 
@@ -113,9 +120,10 @@ the service manager accepting a start request is not a readiness check.
    and check the file-selected port. Do not dump the service environment.
    On this disposable instance, try an already occupied loopback port: startup
    must report a bind failure without starting background workers or serving
-   requests. Normal startup binds **after** recovery, preflight and migrations,
-   so a bind failure does not imply those steps were rolled back. Restore the
-   available port and restart.
+   requests. Before binding, startup completes recovery, preflight and migrations,
+   verifies installed state, replays pending activity and opens admission.
+   A subsequent bind failure **leaves admission open**. Keep other processes
+   stopped, restore the available port and restart.
 2. Stop the disposable service. Make its selected file unreadable by its
    **service user** (a root-only copy suffices). Attempt startup and check no
    application listener appears. Restore the installed ownership and mode

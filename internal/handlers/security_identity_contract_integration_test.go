@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	apiv1 "github.com/freefsm-project/freefsm/internal/api/v1"
+	"github.com/freefsm-project/freefsm/internal/authorization"
 	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -63,6 +65,7 @@ func TestSecurityIdentityRequestAndSchemaHTTP(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	validate("IdentityEnvelope", securityRequest(router, token, "GET", "/me", "", ""))
 	leaseID := uuid.NewString()
 	validate("ClockLeaseReceiptEnvelope", securityRequest(router, token, "POST", "/time-entries/lease", leaseID, `{}`))
 	validate("ClockLeaseReceiptEnvelope", securityRequest(router, token, "GET", "/clock-lease-operations/"+leaseID, "", ""))
@@ -74,6 +77,63 @@ func TestSecurityIdentityRequestAndSchemaHTTP(t *testing.T) {
 	// A terminal missing target has no sensitive identity and still reserves its UUID.
 	if w := securityRequest(router, token, "POST", "/time-entries/lease", sessionID, `{}`); w.Code != 409 {
 		t.Fatalf("session-first collision=%d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestBearerIdentityLabelIndependentOfCurrentGrantsHTTP(t *testing.T) {
+	pool, client, _, sessions, company, admin := permissionHTTPFixture(t)
+	ctx := context.Background()
+	auth := authorization.New(pool)
+	actor := authorization.Actor{UserID: admin}
+	grant := authorization.Grant{Permission: "customer.view", Scope: authorization.All}
+	reader, err := auth.SaveRole(ctx, actor, 0, "Identity reader", []authorization.Grant{grant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := auth.SaveRole(ctx, actor, 0, "Identity empty", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := apiv1.NewRouter(pool, client, sessions)
+	for _, label := range []string{"admin", "tech"} {
+		t.Run(label, func(t *testing.T) {
+			u := client.User.Create().SetCompanyID(company).SetName("Identity").SetEmail("identity-" + label + "@test").SetRole(label).SetPasswordHash("unused").SaveX(ctx)
+			token, err := sessions.CreateMobile(ctx, u.ID, "Identity tablet")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, role := range []int64{reader, empty} {
+				if err := auth.AssignUser(ctx, actor, u.ID, role); err != nil {
+					t.Fatal(err)
+				}
+				var me struct {
+					Data struct {
+						ID   int64  `json:"id"`
+						Role string `json:"role"`
+					} `json:"data"`
+				}
+				w := securityRequest(router, token, "GET", "/me", "", "")
+				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &me) != nil || me.Data.ID != u.ID || me.Data.Role != label {
+					t.Fatalf("identity after assignment to %d: %d %s", role, w.Code, w.Body.String())
+				}
+				var caps struct {
+					Data struct {
+						Grants []authorization.Grant `json:"grants"`
+					} `json:"data"`
+				}
+				w = securityRequest(router, token, "GET", "/capabilities", "", "")
+				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &caps) != nil || caps.Data.Grants == nil {
+					t.Fatalf("capabilities after assignment to %d: %d %s", role, w.Code, w.Body.String())
+				}
+				var want []authorization.Grant
+				if role == reader {
+					want = []authorization.Grant{grant}
+				}
+				if !slices.Equal(caps.Data.Grants, want) {
+					t.Fatalf("grants after assignment to %d: got %v, want %v", role, caps.Data.Grants, want)
+				}
+			}
+		})
 	}
 }
 

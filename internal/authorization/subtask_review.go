@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -142,6 +143,18 @@ func (s *Service) ReviewSubtasks(ctx context.Context, a Actor, jobID int64, snap
 // client must retain every existing identity; completion is never writable by
 // planning. Completion drift on retained rows is ignored, not overwritten.
 func (s *Service) SaveChecklistPlanning(ctx context.Context, tx pgx.Tx, a Actor, jobID int64, input []Subtask) error {
+	// Details includes the displayed checklist even for a title-only save.
+	// Compare with the authorized transaction's current rows, never the mirror.
+	current, err := currentChecklist(ctx, tx, jobID)
+	if err != nil {
+		return err
+	}
+	if slices.EqualFunc(current.Entries, input, func(x, y Subtask) bool {
+		return x.ID == y.ID && x.Title == y.Title && x.SortOrder == y.SortOrder &&
+			x.Completed == y.Completed && x.CompletionRevision == y.CompletionRevision
+	}) {
+		return nil
+	}
 	input = append([]Subtask(nil), input...)
 	sort.SliceStable(input, func(i, j int) bool { return input[i].SortOrder < input[j].SortOrder })
 	p, err := principal(ctx, tx, a, false)

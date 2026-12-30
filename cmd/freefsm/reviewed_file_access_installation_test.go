@@ -42,12 +42,17 @@ func seedReviewedAccounts(t *testing.T, db *pgx.Conn) {
 
 func writeReviewedFile(t *testing.T, env []string, data []byte) string {
 	t.Helper()
+	return writeInstallationFile(t, env, "inherited.txt", data)
+}
+
+func writeInstallationFile(t *testing.T, env []string, name string, data []byte) string {
+	t.Helper()
 	for _, entry := range env {
 		if dir, ok := strings.CutPrefix(entry, "FREEFSM_UPLOAD_DIR="); ok && dir != "" {
 			if err := os.MkdirAll(dir, 0700); err != nil {
 				t.Fatal(err)
 			}
-			path := filepath.Join(dir, "inherited.txt")
+			path := filepath.Join(dir, name)
 			if err := os.WriteFile(path, data, 0600); err != nil {
 				t.Fatal(err)
 			}

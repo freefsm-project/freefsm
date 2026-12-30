@@ -115,8 +115,13 @@ func historicalPaymentFacts(t *testing.T, source *pgx.Conn) func(*testing.T, *pg
 			line_items,tax_rate::text,settlement_state,deleted_at,conversion_hidden_at) ORDER BY id)::text FROM invoices`,
 		"settings": `SELECT jsonb_agg(jsonb_build_array(company_id,timezone,next_invoice_number) ORDER BY id)::text FROM company_settings`,
 	}
-	for _, table := range []string{"invoice_payments", "payment_invoice_allocations", "settlement_idempotency",
-		"document_deliveries", "document_delivery_events", "activity_logs"} {
+	return historicalFacts(t, source, queries, "invoice_payments", "payment_invoice_allocations", "settlement_idempotency",
+		"document_deliveries", "document_delivery_events", "activity_logs")
+}
+
+func historicalFacts(t *testing.T, source *pgx.Conn, queries map[string]string, tables ...string) func(*testing.T, *pgx.Conn) {
+	t.Helper()
+	for _, table := range tables {
 		var columns string
 		if err := source.QueryRow(context.Background(), `SELECT string_agg(quote_ident(column_name),',' ORDER BY ordinal_position)
 			FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=$1`, table).Scan(&columns); err != nil {
@@ -142,13 +147,19 @@ func historicalPaymentFacts(t *testing.T, source *pgx.Conn) func(*testing.T, *pg
 // settlement and outbox behavior all come from the same historical product.
 func populateHistoricalPayment(t *testing.T, source *pgx.Conn) {
 	t.Helper()
-	const v070 = "4d0a97ee316753214410502e98f88613edbf7adc"
+	runHistoricalDriver(t, source, historicalV070, "testdata/v070_payment.go")
+}
+
+const historicalV070 = "4d0a97ee316753214410502e98f88613edbf7adc"
+
+func runHistoricalDriver(t *testing.T, source *pgx.Conn, commit, driverPath string) {
+	t.Helper()
 	dir := t.TempDir()
-	cmd := exec.Command("git", "archive", "--format=zip", v070, "go.mod", "go.sum", "internal")
+	cmd := exec.Command("git", "archive", "--format=zip", commit, "go.mod", "go.sum", "internal")
 	cmd.Dir = "../.."
 	data, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("archive v0.7.0: %v", err)
+		t.Fatalf("archive %s: %v", commit, err)
 	}
 	tree, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
@@ -157,7 +168,7 @@ func populateHistoricalPayment(t *testing.T, source *pgx.Conn) {
 	if err := os.CopyFS(dir, tree); err != nil {
 		t.Fatal(err)
 	}
-	driver, err := os.ReadFile("testdata/v070_payment.go")
+	driver, err := os.ReadFile(driverPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,6 +179,6 @@ func populateHistoricalPayment(t *testing.T, source *pgx.Conn) {
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GOPROXY=off", "FREEFSM_FIXTURE_DSN="+source.Config().ConnString())
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("v0.7.0 source: %v: %s", err, out)
+		t.Fatalf("%s source: %v: %s", commit, err, out)
 	}
 }

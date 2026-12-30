@@ -51,13 +51,17 @@ var errCredentialReview = errors.New("credential review does not match the compl
 // A pre-012 installation legitimately lacks the column. A partially present
 // SMTP schema or an applied 012 with no column is an unresolved mapping.
 func hasCredentialColumn(ctx context.Context, tx pgx.Tx) (bool, error) {
-	var password, otherSMTP, ledger bool
+	var password, otherSMTP, ledger, filtered bool
 	err := tx.QueryRow(ctx, `SELECT
 		EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('company_settings') AND attname='smtp_password' AND NOT attisdropped),
 		EXISTS (SELECT FROM pg_attribute WHERE attrelid=to_regclass('company_settings') AND starts_with(attname::text,'smtp_') AND NOT attisdropped),
-		to_regclass('schema_migrations') IS NOT NULL`).Scan(&password, &otherSMTP, &ledger)
+		to_regclass('schema_migrations') IS NOT NULL,
+		coalesce(row_security_active(to_regclass('company_settings')::oid),false)`).Scan(&password, &otherSMTP, &ledger, &filtered)
 	if err != nil {
 		return false, errors.New("cannot inspect credential schema; check database access")
+	}
+	if filtered {
+		return false, errors.New("credential checks require unfiltered access to company settings; check row security and role privileges")
 	}
 	if password {
 		return true, nil
@@ -129,7 +133,13 @@ func (db *DB) CredentialMaintenance(ctx context.Context, action string, reviews 
 		if err != nil {
 			return nil, dbFailure
 		}
-		for _, record := range records {
+		for i := 1; i < len(records); i++ {
+			if records[i-1].ID == records[i].ID {
+				return nil, errors.New("duplicate mail settings ID; resolve ambiguous credentials before continuing")
+			}
+		}
+		for i := range records {
+			record := &records[i]
 			if action == "verify-active" {
 				if _, err := credentials.OpenActive(record.value); err != nil {
 					return nil, fmt.Errorf("mail settings %d: active-key verification failed; retain original keys and run -credentials inventory before rotation: %w", record.ID, err)
@@ -145,6 +155,11 @@ func (db *DB) CredentialMaintenance(ctx context.Context, action string, reviews 
 				return nil, fmt.Errorf("mail settings %d: %w", record.ID, err)
 			}
 		}
+		if action == "migrate" || action == "rotate" {
+			if !credentialInventoryMatches(ctx, tx, records) {
+				return nil, errors.New("final credential inventory verification failed; check database access and settings triggers")
+			}
+		}
 	}
 	if len(pending) > 0 {
 		return nil, errCredentialReview
@@ -155,7 +170,28 @@ func (db *DB) CredentialMaintenance(ctx context.Context, action string, reviews 
 	return status, nil
 }
 
-func maintainCredential(ctx context.Context, tx pgx.Tx, action string, r storedCredential, pending map[int64]LegacyCredentialReview) error {
+// RETURNING cannot see later trigger effects. Drain deferred triggers and
+// compare even untouched rows while the maintenance lock is still held.
+func credentialInventoryMatches(ctx context.Context, tx pgx.Tx, expected []storedCredential) bool {
+	if _, err := tx.Exec(ctx, `SET CONSTRAINTS ALL IMMEDIATE`); err != nil {
+		return false
+	}
+	rows, err := tx.Query(ctx, `SELECT id, smtp_password FROM company_settings ORDER BY id`)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for _, want := range expected {
+		var id int64
+		var value string
+		if !rows.Next() || rows.Scan(&id, &value) != nil || id != want.ID || subtle.ConstantTimeCompare([]byte(value), []byte(want.value)) != 1 {
+			return false
+		}
+	}
+	return !rows.Next() && rows.Err() == nil
+}
+
+func maintainCredential(ctx context.Context, tx pgx.Tx, action string, r *storedCredential, pending map[int64]LegacyCredentialReview) error {
 	var plain string
 	switch r.State {
 	case "empty", "active":
@@ -187,13 +223,14 @@ func maintainCredential(ctx context.Context, tx pgx.Tx, action string, r storedC
 	if err != nil {
 		return err
 	}
-	var stored string
-	if err := tx.QueryRow(ctx, `UPDATE company_settings SET smtp_password=$2 WHERE id=$1 RETURNING smtp_password`, r.ID, sealed).Scan(&stored); err != nil {
+	tag, err := tx.Exec(ctx, `UPDATE company_settings SET smtp_password=$2 WHERE id=$1`, r.ID, sealed)
+	if err != nil || tag.RowsAffected() != 1 {
 		return errors.New("credential update failed; check database access and retry inventory")
 	}
-	reopened, err := credentials.OpenActive(stored)
+	reopened, err := credentials.OpenActive(sealed)
 	if err != nil || subtle.ConstantTimeCompare([]byte(plain), []byte(reopened)) != 1 {
 		return errors.New("stored credential did not pass lossless active-key verification")
 	}
+	r.value = sealed
 	return nil
 }

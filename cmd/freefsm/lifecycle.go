@@ -126,8 +126,27 @@ func writeTerminalDiagnostic(out io.Writer, outcome, phase string, code int) {
 // are released. A one-shot migration/maintenance command that didn't finish
 // must still report failure to its caller.
 func serviceResult(ctx context.Context, err error) error {
-	if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+	if ctx.Err() != nil && cancellationOnly(err) {
 		return nil
 	}
 	return err
+}
+
+// errors.Is matches any branch of errors.Join. A cancellation must not hide
+// an independent recovery or cleanup failure in another branch.
+func cancellationOnly(err error) bool {
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		causes := e.Unwrap()
+		for _, cause := range causes {
+			if !cancellationOnly(cause) {
+				return false
+			}
+		}
+		return len(causes) != 0
+	case interface{ Unwrap() error }:
+		return cancellationOnly(e.Unwrap())
+	default:
+		return errors.Is(err, context.Canceled)
+	}
 }

@@ -1,10 +1,18 @@
 # V1 cutover inventory — [#111](https://github.com/freefsm-project/freefsm/issues/111)
 
 **Contraction and release blocked.** The [batch ledger](batches.md) inventories
-173 migrations at `28d2b88`. Match full names against each installation.
+173 migrations at `5ac2da6`. Match full names against each installation.
 Expansion alone grants no authority. Verify the mapping and canonical consumers
 before switching; remove a representation only after proving that no reader or
 writer still depends on it, including history, export, backup and recovery.
+
+**Phase 3 working changes:** the Go migration runner reconciles assignment
+JSON and relational rows in both directions. If review is required, keep
+traffic and workers stopped. At the [exact checkpoint before `076_job_dispatch`](batches.md#dispatch-review-before-startup),
+use authenticated offline maintenance for [authorization activation](../authorization-preflight.md)
+if pending, then [Job dispatch review](../job-dispatch.md). Legacy `admin`
+status cannot approve dispatch. Regenerate pending [Asset association reviews](ownership.md#asset-review-snapshots)
+against the updated company evidence.
 
 **Before the first post-upgrade sync:** stop old writers and reconcile unsent
 edits and uncertain operations against the old installation. Unchanged valid
@@ -17,8 +25,9 @@ restore nor proof a write failed. Never replay an old queue automatically.
 
 ## Contract decisions
 
-The linked ledgers trace consumers and fixtures. Where they describe the
-integration baseline, the linked #111 code and tests below show what changed.
+The table describes current authority at `5ac2da6`. Earlier commit-specific
+observations in the ledgers document historical consumers. Test references
+identify coverage; recorded runs apply only to the builds exercised.
 
 | Domain | Current authority and retained dependencies | Next decision or blocker |
 |---|---|---|

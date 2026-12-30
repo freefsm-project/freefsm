@@ -192,6 +192,22 @@ func (s *Service) Cutover(ctx context.Context, a Actor, reviewedSnapshot string)
 		if _, err := tx.Exec(ctx, `UPDATE users u SET authorization_role_id=v.role_id FROM authorization_reviews v WHERE v.user_id=u.id`); err != nil {
 			return err
 		}
+		if a.Channel == "maintenance" {
+			// The deferred last-admin trigger permits forced password changes.
+			// With admission closed such a user cannot review legacy dispatch.
+			var eligible bool
+			err := tx.QueryRow(ctx, `SELECT EXISTS (
+				SELECT FROM users u JOIN authorization_roles r ON r.id=u.authorization_role_id
+				WHERE u.company_id=$1 AND r.protected AND u.is_active AND NOT u.force_password_change
+				AND u.password_hash ~ '^\$2[aby]\$(0[4-9]|[12][0-9]|3[01])\$[./A-Za-z0-9]{53}$'
+			)`, p.CompanyID).Scan(&eligible)
+			if err != nil {
+				return err
+			}
+			if !eligible {
+				return ErrForbidden
+			}
+		}
 		if _, err := tx.Exec(ctx, `UPDATE authorization_state SET ready=true,bootstrapped=true`); err != nil {
 			return err
 		}

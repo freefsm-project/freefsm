@@ -20,6 +20,16 @@ Paths below are relative to `internal/` unless stated otherwise.
 | `002_customers`, `003_locations`, `021_company_id_multitenant`, `027_soft_delete`, `050_customer_child_company_backfill`, `051_customer_company_backfill`, `058_customer_masters`, `068_integration_identity_master_guards` | 050 fills null child company from known Customer; 051 fills eligible null roots with exactly one company and repeats child matching. Keep `account_type` individual/company (Individual/Organization), display name, IDs, recorded primary Location and duplicate people/addresses. No prior primary Contact: default false. Contact Customer and Location typed owner become immutable. | Run repo `cmd/freefsm-master-preflight`; review ambiguous kind, wrong-owner links, null/mismatched company and duplicate primaries. 058 blocks duplicate primary Locations; the report alone does not repair facts. Never merge, infer kind from company name, or create links from defaults. Retain legacy CRM `status`, `assigned_to`, `pipeline_status_id`, `lead_source_id` as data, not lifecycle or grants. |
 | `074_job_planning`, `103_master_lease_dependencies`, `104_lease_placement_timeline`, `112_retained_lease_placement_timeline` | `jobs.customer_contact_id` seeds `job_contacts`; retain historical selections and `deleted_at` as archive evidence, distinct from conversion hiding. Validate unfinished work, commercial, placement and Lease dependencies. Customer cascade covers reviewed Contacts, Locations and Customer-owned Assets only; independent grants per affected type. | Unknown Lease store needs review. Preserve archived rows, old inconsistencies and history for explicit repair; no invented archive actor/time, inferred completion, automatic primary replacement or child revival. Customer restore restores only the Customer. |
 
+### Asset review snapshots
+
+**Phase 3 working changes.** The association snapshot now binds company IDs.
+Regenerate the inventory and review any pending association decisions again
+against the new snapshot. Keep the association decision separate from the
+Asset identity review of numbers and ownership. Verify each Job link and
+placement against recorded company and Customer facts. Preserve unknown
+dates explicitly; neither an identity decision nor a matching name proves
+a relationship, a transfer or an effective date.
+
 ### Comment preflight and remediation
 
 The original handler at `badcb0da45e79a14e08161e5b90ef3907f1fed51`
@@ -73,6 +83,22 @@ links, snapshots, audit/receipt rows, archive/hidden flags and bytes after
 restart and recovery, including pending transfers. Restore a matching prior
 binary and verified database/files together for rollback; no down migration
 or mixed-version writers.
+
+**Phase 2 Job links (5ac2da6 plus working edits).** At `5ac2da6`,
+`handlers/jobs.go` checked Contact membership, but a selectable Asset could
+appear current on both Edit and Relationships from the scalar alone.
+Edit now uses `authorization/field_job_links.go` for both selections:
+require current membership, matching owner, active target and visibility.
+`authorization/job_links.go` also requires a matching operational Asset link
+with `unlinked_at IS NULL` before selecting an existing Asset; it retains the historical
+slot when that check fails. `handlers/job_contacts.go` treats `retain` as
+omission. `authorization/{job_contacts,job_assets}.go` still own explicit
+membership changes and historical Asset labels. `job_master_context.go` and
+`job_sync_model.go` project authorized context; a stale Contact slot contributes
+NULL to sync. Keep the single selections and mirror triggers. Check
+`TestJobEditorsRetainHistoricalAssetSlotHTTP` alongside
+`TestJobPlanningPreservesScalarOnlyContactHTTP` and
+`TestJobEditorsRespectMasterScopeHTTP`.
 
 **Remaining compatibility readers/writers:** `authorization/job_links.go`,
 `job_planning.go`, `pdf_versions.go`, `handlers/jobs.go`, `invoices.go`,

@@ -109,6 +109,29 @@ post-044 repair is included.
 
 ## Consumer trace and retirement conditions
 
+### Phase 2 source review (`5ac2da6` plus working edits)
+
+* `handlers/invoices.go` (`Show`) requests `GrantedInvoiceSettlement` only
+  for the settlement facet. `settlement/query.go` checks the bound actor and
+  company and calls `authorization/parent_facets.go` for `settlement.view`.
+  Customer detail obtains `CustomerCreditTotal` separately; the history
+  reader `CustomerMasterSettlement` requires both All Records Credit and
+  Settlement View plus Customer access. `CustomerHandler.Delete` returns
+  through `ArchiveCustomer` when bound. The direct Role-based calls below
+  remain compatibility consumers; this trace found no routed Role bypass.
+* `services/dashboard_stats.go` (`dashboardReceivables`) selects manual
+  Invoiced/Sent, subtracts live allocations and applications from
+  `FinancialTotals` and retains positive balances. `authorization/customer_receivables.go`
+  excludes manual Draft/Void and returns scoped inputs. These are separate
+  from the effective status display in `services/dashboard_drilldown.go`
+  and the Invoice PDF source in `authorization/pdf_versions.go`.
+* See [Invoice Assets](invoice-assets.md) and [Items](items.md) for the new
+  selection regression case and Item maintenance lock. No financial reader
+  changes in this pass. Recheck
+  `TestCommercialFinancialHTTPPDFSettlementAgreement` alongside those cases.
+
+### Prior consumer inventory
+
 * **Browser and authenticated requests:** `handlers/{invoices,estimates,customers,
   settlement,office_payment,credit_applications,refunds,payment_methods}.go`,
   corresponding `templates/` views and `cmd/freefsm/static/js/` payment and
@@ -169,7 +192,7 @@ post-044 repair is included.
   through `124_lease_manual_adjustments`) and
   `authorization/{lease_billing_worker,lease_adjustment}.go`
   must preserve generated Invoice provenance and settlement locks.
-* **Lists, reports, export and audit:** `services/{invoice,search,dashboard_stats,
+* **Lists, reports, export and audit:** `services/{invoice,search,
   dashboard_drilldown}.go`, `authorization/{collection_pages_documents,
   customer_work,discovery_sql,schedule,document_list_exports}.go` consume
   effective status. `authorization/{customer_receivables,financial_reports,

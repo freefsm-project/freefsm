@@ -39,6 +39,19 @@ func TestBearerAuthReloadsTrustedUserForMe(t *testing.T) {
 	}
 }
 
+func TestUnboundBearerCannotUseLegacyAdminLabelForAuthority(t *testing.T) {
+	companyID := int64(12)
+	users := &fakeUsers{byID: &ent.User{ID: 7, CompanyID: &companyID, Role: "admin", IsActive: true}}
+	api := New(testDependencies(users, &fakeJobs{}))
+	me := performAuthorized(api, http.MethodGet, "/me", nil)
+	if me.Code != http.StatusOK || !strings.Contains(me.Body.String(), `"role":"admin"`) {
+		t.Fatalf("legacy identity response = %d %s", me.Code, me.Body.String())
+	}
+	for _, path := range []string{"/capabilities", "/sessions"} {
+		assertAPIError(t, performAuthorized(api, http.MethodGet, path, nil), http.StatusUnauthorized, "unauthorized")
+	}
+}
+
 func TestBearerAuthRejectsMissingCredentialsWithChallenge(t *testing.T) {
 	api := New(testDependencies(&fakeUsers{}, &fakeJobs{}))
 	res := httptest.NewRecorder()

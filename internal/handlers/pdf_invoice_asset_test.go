@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"testing"
 	"time"
 
@@ -11,7 +12,7 @@ import (
 )
 
 func TestInvoiceAssetSourceDriftHTTP(t *testing.T) {
-	for _, drift := range []string{"company", "historical", "unlinked", "archived"} {
+	for _, drift := range []string{"company", "historical", "unlinked", "archived", "selection-cleared"} {
 		t.Run(drift, func(t *testing.T) { checkInvoiceAssetDrift(t, drift) })
 	}
 }
@@ -27,6 +28,10 @@ func checkInvoiceAssetDrift(t *testing.T, drift string) {
 	i := client.Invoice.Create().SetCompanyID(company).SetCustomerID(c.ID).SetJobID(j.ID).SetTitle("Service").SetInvoiceDate(time.Now()).SetDueDate(time.Now()).SaveX(ctx)
 	path := fmt.Sprintf("/invoices/%d", i.ID)
 	cookie := sessionCookie(t, ctx, sessions, admin)
+	if drift == "selection-cleared" {
+		second := client.Asset.Create().SetCompanyID(company).SetCustomerID(c.ID).SetOwnershipClass("customer_owned").SetName("Other pump").SetSerialNumber("PUMP-422").SetAssetTypeID(typ.ID).SaveX(ctx)
+		masterPost(t, router, cookie, fmt.Sprintf("/jobs/%d/assets", j.ID), url.Values{"action": {"link"}, "asset_id": {fmt.Sprint(second.ID)}}, 303)
+	}
 	api := apiv1.NewRouter(pool, client, sessions)
 	token, err := sessions.CreateMobile(ctx, admin, "Invoice Asset review")
 	historyCheck(t, err)
@@ -34,9 +39,12 @@ func checkInvoiceAssetDrift(t *testing.T, drift string) {
 		t.Helper()
 		return pdfHistoricalCall(t, api, token, method, path+"/pdf/"+suffix, body, status)
 	}
-	assertContains(t, requestBody(t, router, cookie, "GET", path, 200), "Linked pump")
+	detail := requestBody(t, router, cookie, "GET", path, 200)
+	assertContains(t, detail, "Linked pump")
+	assertNotContains(t, detail, "Other pump")
 	source := call("GET", "source", "", 200)
 	assertContains(t, source.Response, "PUMP-421")
+	assertNotContains(t, source.Response, "PUMP-422")
 	review := pdfHistoricalData(t, source)["source_token"].(string)
 	generate := func(status int) pdfHistoricalExchange {
 		return call("POST", "generate", fmt.Sprintf(`{"operation_id":%q,"job_id":%d,"source_token":%q,"depends_on":[]}`, newOperationKey(), j.ID, review), status)
@@ -44,8 +52,16 @@ func checkInvoiceAssetDrift(t *testing.T, drift string) {
 	version := pdfHistoricalData(t, generate(200))["version_id"]
 	original := requestBody(t, router, cookie, "GET", path+"/pdf", 200)
 
-	// Keep the compatibility ID and Customer intact in every case.
 	switch drift {
+	case "selection-cleared":
+		var linkID int64
+		historyCheck(t, pool.QueryRow(ctx, `SELECT id FROM job_asset_links WHERE job_id=$1 AND asset_id=$2 AND operational AND unlinked_at IS NULL`, j.ID, a.ID).Scan(&linkID))
+		masterPost(t, router, cookie, fmt.Sprintf("/jobs/%d/assets", j.ID), url.Values{"action": {"unlink"}, "link_id": {fmt.Sprint(linkID)}}, 303)
+		var remaining int
+		historyCheck(t, pool.QueryRow(ctx, `SELECT count(*) FROM job_asset_links WHERE job_id=$1 AND operational AND unlinked_at IS NULL`, j.ID).Scan(&remaining))
+		if remaining != 1 || client.Job.GetX(ctx, j.ID).AssetID != nil {
+			t.Fatal("expected one remaining operational link and no selection")
+		}
 	case "company":
 		var other int64
 		historyCheck(t, pool.QueryRow(ctx, `INSERT INTO companies(name,slug) VALUES('Other','other-pump') RETURNING id`).Scan(&other))
@@ -59,8 +75,12 @@ func checkInvoiceAssetDrift(t *testing.T, drift string) {
 	}
 	historyCheck(t, err)
 	generate(409)
-	assertNotContains(t, call("GET", "source", "", 200).Response, "PUMP-421")
-	assertNotContains(t, requestBody(t, router, cookie, "GET", path, 200), "Linked pump")
+	source = call("GET", "source", "", 200)
+	assertNotContains(t, source.Response, "PUMP-421")
+	assertNotContains(t, source.Response, "PUMP-422")
+	detail = requestBody(t, router, cookie, "GET", path, 200)
+	assertNotContains(t, detail, "Linked pump")
+	assertNotContains(t, detail, "Other pump")
 	expectStatus(t, router, cookie, "GET", path+"/pdf", 404)
 	if got := call("GET", fmt.Sprintf("versions/%v?confirm_stale=1", version), "", 200); got.Response != original {
 		t.Fatal("confirmed download changed retained bytes")

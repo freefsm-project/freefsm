@@ -1,8 +1,125 @@
 # #109 — direct upgrades, rollback and bounded shutdown
 
-**Open at `2f1a0f4`.** [Issue #109](https://github.com/freefsm-project/freefsm/issues/109) covers OPS-03, OPS-04, BAK-03, AUTH-05 and TEST-05 of [#18](https://github.com/freefsm-project/freefsm/issues/18).
+**Open at `5ac2da6`.** [Issue #109](https://github.com/freefsm-project/freefsm/issues/109) covers OPS-03, OPS-04, BAK-03, AUTH-05 and TEST-05 of [#18](https://github.com/freefsm-project/freefsm/issues/18).
+
+See the [proposed serial qualification plan for #109 with #111 preservation gates](v1-cutover/qualification.md). Qualification remains paused.
+
+## Readiness follow-up
+
+**10 distinct focused roots passed without skips after fixture correction.**
+Targeted vet passed. These separate results leave the earlier counts unchanged.
+Checks ran serially over a restricted Unix-socket connection to disposable
+PostgreSQL 18.3 with the [Phase 4 caps](#phase-4-working-changes), in order:
+
+1. `cmd/freefsm`: `TestRunRejectsInvalidMaintenanceActionsBeforeConfig`,
+   `TestUpgradeReviewStrictInput`, `TestUpgradeReviewRequiresStoppedService`,
+   `TestCredentialReviewInputPrivacy`.
+2. `internal/database`: `TestUpgradeLedgerTriggerRollbackAndRetry`,
+   `TestUpgradeLedgerPreservesLegacyGap`, `TestRestoreAndListMigrationParents`.
+3. `internal/database`: `TestCredentialMaintenanceFinalInventory`,
+   `TestCredentialMigrationRechecksConcurrentInsert`,
+   `TestUpgradeIntegrationPreflightCredentialKeys`.
+4. `TestRestoreAndListMigrationParents` passed on rerun. The initial list case
+   failed with `P0001`: the fictional technician fixture lacked a protected
+   Administrator. The corrected fixture includes a valid protected Administrator.
+
+Coverage includes rejection of invalid CLI actions before configuration,
+full migration ledger checkpoint integrity, final credential inventory and
+duplicate ID rejection. PostgreSQL rejected the first list save with SQLSTATE
+`55000` when an additional deferrable unique or exclusion constraint was present.
+Source preflight now rejects that schema before migration.
+
+## Current upgrade scope
+
+FreeFSM v1 supports direct upgrades from **v0.7.0** (both fresh installations and those successfully upgraded from earlier versions) and **every earlier supported v1 release**. Older pre-v1 installations must first reach v0.7.0. The v1 guarantee does not cover that preliminary upgrade. Keep the published RC1 upgrade and rollback regression.
+
+Both beta installations reached v0.7.0 from earlier versions. Their earlier paths are unknown. [One aggregate profile](v1-cutover/fixtures.md#installed-sources) was accepted for synthetic fixture design. Neither installation nor its File bytes were independently verified. No further beta inventory is needed.
+
+The 23-tag trials below record earlier work. Direct upgrades from versions before v0.7.0 are outside the current release requirements. Their successes, refusals and incomplete reviews remain evidence for the named fixtures only.
+
+[Phase 3 working changes](v1-cutover/fixtures.md#phase-3-working-changes)
+on `5ac2da6` passed 25 distinct focused roots without skips and `go vet` for
+`internal/database`. These nonhistorical checks did not exercise the full
+executable, native targets or startup parity. The synthetic v0.5.7 → v0.7.0
+predecessor remains an unexecuted fixture design. Qualification remains paused.
+
+## Phase 4 working changes
+
+**`5ac2da6` plus working edits: 34 distinct nonhistorical focused roots passed
+without skips. Phase 5 remains paused.** Earlier results retain their original
+build and fixture boundaries. Contraction and release remain blocked.
+
+* [Service shutdown](../cmd/freefsm/lifecycle.go) treats cancellation as clean
+  only when the service context is canceled and every error branch reports
+  cancellation. A joined recovery or cleanup failure survives. Interrupted
+  one-shot commands still fail. The supervisor's 30-second budget includes
+  terminal diagnostics; exhaustion returns 124 and a second signal forces
+  exit with 128 plus its signal number. Neither guarantees cleanup.
+* [Startup](../cmd/freefsm/main.go) rejects positional arguments and empty
+  `-recover-admin` or `-workflow-preflight` values before configuration.
+  Service, `-migrate`, `-seed` and `-upgrade-review` require the service lock.
+  Review leaves admission closed pending successful migration or startup.
+  Verification and pending activity replay finish before TCP bind; cancellation
+  is checked again before listening. A later bind failure leaves the verified
+  installation open. With unsupported build metadata and a malformed journal,
+  service, migration, seed, admin recovery and review failed in recovery with
+  admission closed. Credential inventory and workflow preflight refused the
+  journal without attempting recovery.
+* [Source checks](../internal/database/migration_source.go) require a permanent,
+  unfiltered ledger with a unique, non-null, nongenerated text or varchar name
+  wide enough for all checkpoints. They reconcile the five SMTP columns and
+  their types with 012. [Credential checks](../internal/database/credential_lifecycle.go)
+  refuse active row security on company settings. The [runner](../internal/database/database.go)
+  checks the inserted name, forces deferred constraints and reads the expected
+  checkpoint back before commit. Trigger faults rolled back the affected step
+  while preserving the earlier checkpoint; retry succeeded after fault removal.
+
+The expanded `TestUpgradeLedgerTriggerRollbackAndRetry` initially failed on
+the `BEFORE INSERT` rewrite case: the assertion expected contiguous wording.
+The test now checks migration identity and diagnostic cause separately. The
+rerun passed.
+
+The helper set `FREEFSM_TEST_DATABASE_URL` for a restricted role over a Unix
+socket on disposable PostgreSQL 18.3. Commands ran serially:
+
+```sh
+focus() {
+  GOMAXPROCS=1 GOMEMLIMIT=750MiB GOPROXY=off timeout 120 go test -p=1 -parallel=1 -count=1 -timeout=60s -v "$1" -run "^($2)$"
+}
+focus ./internal/database 'TestUpgradeLedgerPreflight|TestUpgradeLedgerTriggerRollbackAndRetry|TestUpgradeSMTPMappingAndVisibility|TestUpgradeIntegrationPreflightCredentialKeys|TestCredentialMigrationRechecksConcurrentInsert|TestMailMapUpgradePreservesRecordedFacts'
+focus ./internal/database 'TestInterruptedFreshInitializationResumes|TestInterruptedInitializationDoesNotAuthorizeChangedData|TestOperationEpochMigrationSource|TestRestoreAndListMigrationParents'
+focus ./cmd/freefsm 'TestStartupRecoveryBeforeTCPBind|TestStartupRecoveryUnsupportedBuild|TestUpgradeReviewRequiresStoppedService|TestUpgradeReviewDispatchCheckpoint|TestApplicationAdmissionPrecedesEveryDatabaseRoute|TestMigrationCommandsRequireServiceLock'
+focus ./cmd/freefsm 'TestShutdownOutcomes|TestShutdownBoundIncludesStalledDiagnostic|TestShutdownClosesAllHTTPAdmission|TestShutdownInterruptsStalledUpload|TestShutdownPreservesJoinedFailure|TestShutdownStopsWorkerClaims|TestShutdownReleasesWorkerAdmission|TestShutdownDuringStartupRecovery'
+focus ./internal/backup 'TestWorkflowReviewAfterRejectedBootstrap|TestResolutionStartupRetainsExclusiveLeaseOnVerificationFailure|TestShutdownReleasesBlockedUpload|TestShutdownInterruptsContendedInitiation|TestShutdownWhileRestoreDrainsRetainsActivity'
+focus ./internal/instancecontrol 'TestPersistentAdmissionMissingCorruptAndStaleDeny|TestPersistentAdmissionPublicationFaults|TestPersistentAdmissionScopedLease'
+focus ./internal/exports TestFinancialExportRunningWorkerInterruptionAndRecovery
+focus ./internal/delivery TestWorkerRefreshFailurePreventsClaim
+```
+
+Targeted vet passed:
+
+```sh
+GOMAXPROCS=1 GOMEMLIMIT=750MiB GOPROXY=off timeout 120 go vet -p=1 ./cmd/freefsm ./internal/database
+```
+
+`gofmt -l` reported no files among the eight Phase 4 Go files.
+`git diff --check` was clean.
+
+Phase 4 did not run `make lint`, `make test`, native targets, the full
+executable, historical fixtures, live SMTP, destructive recovery or service
+manager trials. The [synthetic predecessor](v1-cutover/fixtures.md#installed-sources)
+remains unexecuted. Startup parity and operational qualification remain open.
 
 ## Integration and ticket builds
+
+### Integration `5ac2da6`
+
+[Host and native results](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-8054552882):
+
+* **Host:** `make lint` passed. The targeted race run passed 22 roots and 20 subtests without skips. The full `make test` suite passed 2,158 roots and 5,767 subtests with 13 roots skipped, no subtest skips and no failures.
+* **Debian 13 and FreeBSD 14.5-RELEASE amd64, PostgreSQL 16.16:** each OS passed 13 roots and 27 subtests without skips. Controls included both synthetic 043 migration modes with authenticated File checks after restart, Comment refusal, conversion, history and legacy Subtask review.
+* **Published RC1 cold rollback:** `TestOfflineRC109` separately passed one root and four subtests per OS. It covered a stopped dump, file/state copies, repeated explicit migration, startup, authenticated reads and independent cold rollback. File coverage was limited to a sentinel.
+* **Interrupted historical runs:** the host memory guard stopped the Debian 23-source run and a separate 13-source run after recovery. Neither produced a qualifying result. The completed historical matrix, stored-row comparisons and populated v0.7.0 results below apply only to `2f1a0f4`.
 
 ### Integration `2f1a0f4`
 
@@ -19,7 +136,7 @@
 * [Synthetic 043 cutover](https://github.com/freefsm-project/freefsm/issues/111#issuecomment-8041567801): ten roots and 24 subtests passed without skips, including all eight `TestReviewedWorkflowMigrationModes` subtests. In both modes after activation and again after restart, the reader with File Download received the exact inherited Invoice File bytes (200); the original uploader without it received 403. Decisions apply only to this fixture.
 * [Published RC1 → integration → RC1](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-8043209265) passed one root and four subtests without skips: stopped dump and file/state copies, explicit rerun, startup, authenticated Customer reads, candidate-only write and independent cold rollback. File sentinel only; encrypted product restore, down migration and mixed versions were outside scope.
 
-**Still open:** source-specific pre-044 reviews and upgrades, authenticated historical cutover and File reads, full historical parity and rollback, forced and deadline service-manager outcomes, and interrupted restore recovery before migrations, workers and access even with unsupported build metadata. Unsigned inputs and missing embedded VCS revisions limit provenance. Contraction and release remain blocked.
+**Still open:** authenticated cutover and File reads, full parity and rollback for supported sources, forced and deadline service-manager outcomes, and interrupted restore recovery before migrations, workers and access even with unsupported build metadata. Unsigned inputs and missing embedded VCS revisions limit provenance. Contraction and release remain blocked.
 
 ### Earlier host integration
 

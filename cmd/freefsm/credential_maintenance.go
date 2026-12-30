@@ -55,18 +55,26 @@ func checkInitialCredentials(ctx context.Context, dsn string, control *instancec
 	return err
 }
 
-func runCredentialMaintenance(ctx context.Context, dsn string, manager *backup.Manager, action string, input *os.File, output io.Writer) error {
-	var reviews []database.LegacyCredentialReview
+func validateCredentialAction(action string) error {
 	switch action {
-	case "inventory", "rotate", "verify-active":
-	case "migrate":
+	case "inventory", "rotate", "verify-active", "migrate":
+		return nil
+	default:
+		return errors.New("use -credentials inventory, migrate, rotate, or verify-active")
+	}
+}
+
+func runCredentialMaintenance(ctx context.Context, dsn string, manager *backup.Manager, action string, input *os.File, output io.Writer) error {
+	if err := validateCredentialAction(action); err != nil {
+		return err
+	}
+	var reviews []database.LegacyCredentialReview
+	if action == "migrate" {
 		var err error
 		reviews, err = readCredentialReview(input)
 		if err != nil {
 			return err
 		}
-	default:
-		return errors.New("use -credentials inventory, migrate, rotate, or verify-active")
 	}
 	return manager.WithOperatorAccess(ctx, func(ctx context.Context) error {
 		db, err := database.Connect(ctx, dsn)

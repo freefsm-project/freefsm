@@ -9,6 +9,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -175,6 +176,16 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 			return fmt.Errorf("begin tx: %w", err)
 		}
 
+		// Snapshot the actual history before any cutover SQL. Historical ledgers
+		// can have gaps and different columns; retain every field, including
+		// applied_at when present, without assuming a particular ledger shape.
+		const ledgerRows = `ARRAY(SELECT to_jsonb(m)::text FROM schema_migrations AS m)`
+		var inherited []string
+		if err := tx.QueryRow(ctx, `SELECT `+ledgerRows).Scan(&inherited); err != nil {
+			tx.Rollback(ctx)
+			return fmt.Errorf("record migration %s: read inherited ledger: %w", name, err)
+		}
+
 		// Carry the reviewed-cutover marker through legacy seed migrations too.
 		// Missing canonical slots are created by 044, not as unreviewed legacy
 		// definitions between inventory and cutover.
@@ -239,7 +250,7 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 			}
 		}
 		if f == "073_asset_identity.up.sql" && assetReview != nil {
-			if _, err := tx.Exec(ctx, `LOCK TABLE assets,jobs IN ACCESS EXCLUSIVE MODE`); err != nil {
+			if _, err := tx.Exec(ctx, `LOCK TABLE assets,jobs,locations IN ACCESS EXCLUSIVE MODE`); err != nil {
 				tx.Rollback(ctx)
 				return err
 			}
@@ -264,7 +275,7 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 				return err
 			}
 			inventory, err := assetAssociationInventory(ctx, tx)
-			if err != nil || inventory.Snapshot != associationReview.Snapshot {
+			if err != nil || inventory.Snapshot != associationReview.cutoverSnapshot {
 				tx.Rollback(ctx)
 				return fmt.Errorf("Asset association review became stale before cutover: %v", err)
 			}
@@ -278,14 +289,28 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 				return err
 			}
 		}
+		if f == "076_job_dispatch.up.sql" {
+			if err := preflightDispatch(ctx, tx); err != nil {
+				tx.Rollback(ctx)
+				return fmt.Errorf("execute migration %s: %w", f, err)
+			}
+		}
 		if _, err := tx.Exec(ctx, string(content)); err != nil {
 			tx.Rollback(ctx)
 			return fmt.Errorf("execute migration %s: %w", f, err)
 		}
 
-		if _, err := tx.Exec(ctx, "INSERT INTO schema_migrations (name) VALUES ($1)", name); err != nil {
+		// A BEFORE INSERT trigger can silently skip or rewrite a ledger entry.
+		// Never commit the migration without its matching checkpoint.
+		var recorded, checkpoint string
+		if err := tx.QueryRow(ctx, `INSERT INTO schema_migrations AS m (name) VALUES ($1)
+			RETURNING m.name, to_jsonb(m)::text`, name).Scan(&recorded, &checkpoint); err != nil {
 			tx.Rollback(ctx)
 			return fmt.Errorf("record migration %s: %w", name, err)
+		}
+		if recorded != name {
+			tx.Rollback(ctx)
+			return fmt.Errorf("record migration %s: migration ledger returned a different name", name)
 		}
 		if f == "044_category_status_workflows.up.sql" {
 			if _, err := tx.Exec(ctx, `DROP TABLE IF EXISTS schema_initialization`); err != nil {
@@ -299,6 +324,29 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 			}
 		}
 
+		// Fire deferred constraint triggers before checking the final ledger row.
+		if _, err := tx.Exec(ctx, `SET CONSTRAINTS ALL IMMEDIATE`); err != nil {
+			tx.Rollback(ctx)
+			return fmt.Errorf("record migration %s: flush deferred constraints: %w", name, err)
+		}
+		// RETURNING precedes AFTER triggers. The only allowed change is the
+		// exact returned row, even when a trigger touches another checkpoint.
+		var actual []string
+		if err := tx.QueryRow(ctx, `SELECT name, `+ledgerRows+` FROM schema_migrations WHERE name=$1`, name).Scan(&recorded, &actual); err != nil {
+			tx.Rollback(ctx)
+			return fmt.Errorf("record migration %s: verify checkpoint: %w", name, err)
+		}
+		if recorded != name {
+			tx.Rollback(ctx)
+			return fmt.Errorf("record migration %s: migration ledger stored a different name", name)
+		}
+		expected := append(inherited, checkpoint)
+		slices.Sort(expected)
+		slices.Sort(actual)
+		if !slices.Equal(actual, expected) {
+			tx.Rollback(ctx)
+			return fmt.Errorf("record migration %s: verify checkpoint: unexpected migration ledger changes", name)
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit migration %s: %w", f, err)
 		}

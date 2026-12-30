@@ -16,6 +16,20 @@ not evidence that a particular installation ran it or approved its mappings.
 | Ongoing: `055`, `059_directory_assignment_availability`, `070_invitation_decisions` | Protected ID 1/name/grants guarded; new catalog action goes to protected Administrator at broadest valid scope only. No new nonprotected defaults on upgrade. `SaveRole` validates revisions and dependencies, `AssignReviewedUser` checks the displayed snapshot under lock before changing membership, `RemoveRole` replaces assignments atomically, `SetEnabled(false)` revokes sessions and recovery. Directory availability and invitations are distinct from grants. | `TestReadyRoleAssignmentRejectsGrantsChangedAfterReviewHTTP`, `TestProtectedCatalogAndFreshDefaults`, `TestRoleReplacementIsAtomicAndStaleEditorCannotRestoreGrants`, `TestConcurrentSealedSelfDisablePreservesAdministratorThroughHTTP`. Deferred invariant tests enabled, company-linked, bcrypt-shaped storage; it cannot prove a known usable password. Verify an actual restored login. |
 | Session and actor evidence: `052_mobile_sessions`, `057_protected_host_audit`, `070_recovery_purpose`, `072_session_lifecycle`, `074_device_pairing`, `074_protected_audit_evidence`, `113_lease_billing_worker` | Preserve recorded deadlines and revocations; ambiguous inventory requires reauthentication, not invented use. Preserve prior permission/action, actor and Role IDs. New audit inserts capture available event-time identity UUIDs/names, session/device, operation and occurrence. Host UID, anonymous request and billing worker are separate kinds, not Product Users. | Do not backfill missing names, operation times or Role history from current rows. `protectedaudit` reserves zero Role ID for transition. Retain `authorization_audit`, ordinary activity, session inventory and receipts separately. |
 
+### Phase 3 working changes: offline activation
+
+At the [exact checkpoint before `076_job_dispatch`](batches.md#dispatch-review-before-startup),
+keep ordinary traffic and workers stopped. If authorization is pending, an
+eligible frozen legacy approver authenticates in [isolated offline maintenance](../authorization-preflight.md)
+and reviews one explicit Role per account, including disabled users and the
+approver. Verify activation before proceeding. A legacy label supplies no
+dispatch authority, and activation alone approves no Job.
+
+For [dispatch review](../job-dispatch.md), authenticate an active protected
+Administrator in the Job's company with no forced password change. Retain
+the exact reviewed source and plan with their binding maintenance audit.
+Manual approval rows cannot substitute for that audit.
+
 ## Consumers
 
 Paths relative to `internal/`. A grant alone never supplies a selected input,
@@ -67,6 +81,37 @@ The production router tests use migrated PostgreSQL, real sessions and HTML.
 | Same middleware plus update policy for create/cancel next occurrence | Old creation always scheduled without dispatch review (`JobPlanningFacets` rejects); cancellation called forbidden `JobService.Delete`. No valid authenticated success to migrate. Retire controls, explicitly reject stale POSTs, keep Job identities and service fixtures. No recurrence grant. | `TestLegacyOccurrenceCommandsCannotBypassDispatchHTTP` replaces stubbed handler success; `TestJobArchiveLegacyCancellationCannotDeleteHistoryHTTP` covers archived source. |
 | `canManageOperational` on collection Archive and Customer edit Tags | `navigationRecordPermission` checks current parent/action; `TagWidget` checks Attach and Detach separately. | `TestProjectArchiveDiscoveryIgnoresLegacyRoleHTTP`, `TestCustomerEditorTagActionsIgnoreLegacyRoleHTTP`. |
 | `legacyDelete` on Payment reversal review and `legacyUpdate` on Delivery retry | Reversal link needs Settlement visibility and Payment Reverse. Retry discovery needs current document, Request Delivery and Download PDF; extra attachment snapshots additionally require File Download. Only recorded senders and failed/bounced rows qualify. `AuthorizeDeliveryRetry` checks again in the effect transaction. | `TestRefundInvoicePaymentIndependentReversalHTTP`, `TestDeliveryManualRetryUsesCurrentIndependentGrantsHTTP`: GET controls and actual POSTs for `tech`-label users with explicit authority on Customer-only documents. |
+
+## #111 Phase 2: identity and session source trace at `5ac2da6`
+
+Paths below are relative to `internal/` unless indicated. This pass found no
+reachable label-based authorization decision in the bearer identity, capability
+or session routes. It preserves runtime behavior and adds regression coverage.
+
+- `cmd/freefsm/main.go` (repository root) uses `api/v1/api.go:NewRouterWithDelivery`,
+  which supplies `authorization.New(db)`. `services/session.go:ValidateMobile`
+  checks kind, expiry, revocation and upgrade disposition. `api/v1/auth.go:bearerAuth`
+  reloads the account, checks identity, company, active status and forced password
+  change, then binds user ID, token hash and API channel. `makeUserDTO` keeps
+  `users.role` as `data.role` per `api/v1/reference/openapi.json:IdentityEnvelope`.
+  The schema check in `handlers/security_identity_contract_integration_test.go:TestSecurityIdentityRequestAndSchemaHTTP`
+  now includes `/me`.
+- `api/v1/policy.go:capabilities` asks `authorization/authorization.go:Principal`
+  for effective grants. `TestBearerIdentityLabelIndependentOfCurrentGrantsHTTP`
+  in the same handler test file compares `admin` and `tech` labels with identical
+  Customer View A, then an empty Role, reusing each bearer across reassignment.
+  `api/v1/api_test.go:TestUnboundBearerCannotUseLegacyAdminLabelForAuthority`
+  exercises injected `New(Dependencies)` without Authorization: `/me` retains
+  the label, while `/capabilities` and `GET /sessions` reject the request (401).
+  Unbound logout fails closed (503) in `api/v1/auth.go`; the production router
+  supplies the service. No client compatibility or deployment run is implied.
+- Remaining readers include `authorization/review.go` and the frozen approver
+  check in `authorization/authorization.go:principal`. `handlers/users.go`
+  uses current Role names for bound list/detail; `templates/users_form.templ`
+  uses explicit `role_id` options on creation. Bound identity edits reject Role
+  fields. Keep the unbound legacy user adapter and the earlier consumer inventory
+  pending caller review. The `api/v1/time_entries.go:mutationActor` label copy
+  still has no call site in the API package.
 
 ## Blocked before physical contraction or release
 

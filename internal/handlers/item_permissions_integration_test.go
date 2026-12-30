@@ -146,6 +146,54 @@ func TestItemMaintenanceIndependentFacetsAndAtomicAudit(t *testing.T) {
 	}
 }
 
+func TestItemEditRechecksSharedOwnershipAfterRowWait(t *testing.T) {
+	pool, client, router, sessions, company, admin := permissionHTTPFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	i := client.Item.Create().SetName("Shared service").SaveX(ctx)
+	cookie := sessionCookie(t, ctx, sessions, admin)
+	path := fmt.Sprintf("/items/%d", i.ID)
+	itemPost(t, router, cookie, path, url.Values{"name": {"Shared edit"}}, 303)
+	if got := client.Item.GetX(ctx, i.ID); got.CompanyID != nil || got.Name != "Shared edit" {
+		t.Fatalf("shared edit changed ownership or lost name: %+v", got)
+	}
+
+	tx, err := pool.Begin(ctx)
+	historyCheck(t, err)
+	defer tx.Rollback(context.Background())
+	_, err = tx.Exec(ctx, `UPDATE items SET company_id=$1 WHERE id=$2`, company+1, i.ID)
+	historyCheck(t, err)
+	pid := tx.Conn().PgConn().PID()
+	done := make(chan int, 1)
+	go func() {
+		r := httptest.NewRequest("POST", path, strings.NewReader("name=Stale")).WithContext(ctx)
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		done <- w.Code
+	}()
+	for {
+		var waiting bool
+		historyCheck(t, pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1::integer=ANY(pg_blocking_pids(pid)) AND query LIKE '%items%')`, pid).Scan(&waiting))
+		if waiting {
+			break
+		}
+		select {
+		case code := <-done:
+			t.Fatalf("edit returned %d before reaching Item row lock", code)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	historyCheck(t, tx.Commit(ctx))
+	if code := <-done; code != http.StatusNotFound {
+		t.Fatalf("edit after ownership change returned %d", code)
+	}
+	if got := client.Item.GetX(ctx, i.ID); got.Name != "Shared edit" {
+		t.Fatal("waiting edit changed an Item outside the current company")
+	}
+}
+
 func TestItemSelectionRejectsWholeEditAndRetainsCapturedPrice(t *testing.T) {
 	pool, client, router, sessions, company, admin := permissionHTTPFixture(t)
 	ctx := context.Background()

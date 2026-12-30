@@ -615,11 +615,21 @@ func (s *JobService) update(ctx context.Context, companyID, id int64, params Job
 	if tx, ok := ctx.Value(detailsTxKey{}).(pgx.Tx); ok {
 		r, _ := authorization.FromContext(ctx)
 		changedTime := func(next *time.Time, old *time.Time) bool { return next != nil && (old == nil || !next.Equal(*old)) }
+		// A legacy empty form field is harmless only for an unassigned Job.
+		// Never replace dispatch rows from details, even on an exact JSON echo.
+		if params.Assignments != nil && len(*params.Assignments) == 0 {
+			var assigned bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM job_assignments WHERE job_id=$1)`, id).Scan(&assigned); err != nil {
+				return nil, err
+			}
+			if !assigned {
+				params.Assignments = nil
+			}
+		}
 		if err := r.Service.JobPlanningFacets(ctx, tx, r.Actor, id, map[string]bool{
 			"pricing.view":         params.LineItems != nil || (params.BillingType != nil && *params.BillingType != current.BillingType),
 			"job.schedule":         changedTime(params.StartTime, current.StartTime) || changedTime(params.EndTime, current.EndTime) || changedTime(params.ArrivalStart, current.ArrivalWindowStart) || changedTime(params.ArrivalEnd, current.ArrivalWindowEnd) || (params.Visits != nil && !reflect.DeepEqual(*params.Visits, ParseVisits(current.Visits))),
-			"job.assign":           params.Assignments != nil && !reflect.DeepEqual(*params.Assignments, ParseAssignments(current.Assignments)),
-			"job.subtask.manage":   params.Subtasks != nil && !reflect.DeepEqual(*params.Subtasks, ParseSubtasks(current.Subtasks)),
+			"job.assign":           params.Assignments != nil,
 			"job.field_notes.edit": params.TechNotes != nil && *params.TechNotes != current.TechNotes,
 		}); err != nil {
 			return nil, err
@@ -803,11 +813,9 @@ func (s *JobService) update(ctx context.Context, companyID, id int64, params Job
 	}
 	if params.Subtasks != nil {
 		if tx, ok := ctx.Value(detailsTxKey{}).(pgx.Tx); ok {
-			if !reflect.DeepEqual(*params.Subtasks, ParseSubtasks(current.Subtasks)) {
-				r, _ := authorization.FromContext(ctx)
-				if err := r.Service.SaveChecklistPlanning(ctx, tx, r.Actor, id, *params.Subtasks); err != nil {
-					return nil, err
-				}
+			r, _ := authorization.FromContext(ctx)
+			if err := r.Service.SaveChecklistPlanning(ctx, tx, r.Actor, id, *params.Subtasks); err != nil {
+				return nil, err
 			}
 		} else {
 			return nil, authorization.ErrForbidden

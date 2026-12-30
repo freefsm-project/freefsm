@@ -65,32 +65,42 @@ The due date is captured once in the configured company timezone into a SQL
 acknowledgments, historical actors, dispatch times, or nonprotected Role grants
 are invented.
 
-Unknown timezone, incomplete/reversed interval, invalid arrival window, legacy
-visits, assignment labels/primary semantics, and unmapped legacy assignment JSON
-stop the migration transaction before recorded data is changed. The error names
-the affected Job IDs. Inspect the original values and resolve them with the
-existing product Administrator before retrying. Do not guess a timezone, offset,
-person, interval or historical acknowledgment.
+Unknown zones for dated Jobs, incomplete/reversed intervals, invalid arrival
+windows, legacy visits and assignment labels such as `primary` require review.
+The Phase 3 Go runner also compares `jobs.assignments` and `job_assignments`
+in both directions. Missing or partial arrays, duplicate IDs, conflicting
+`preserved_user_id` values and name discrepancies require review. Matching
+nonempty JSON alone is acceptable. An already recorded `076_job_dispatch`
+does not run again.
 
-For an approved mapping, first create **the exact
-`job_dispatch_legacy_approvals` table DDL at the start of the migration** in the
-pre-upgrade database. Save one row per reviewed Job:
+**Malformed scalar entries in assignment arrays block migration even with
+approval.** Preserve the original evidence and resolve the malformed entries
+on the prior installation before retrying the upgrade.
 
-```sql
-INSERT INTO job_dispatch_legacy_approvals
-  (job_id, source, plan, reviewer_id, reason)
-SELECT j.id,
-       jsonb_build_object(
-         'job', to_jsonb(j),
-         'assignments', coalesce((SELECT jsonb_agg(to_jsonb(a) ORDER BY a.id)
-                                FROM job_assignments a WHERE a.job_id=j.id), '[]')),
-       :reviewed_plan::jsonb,
-       :existing_product_administrator_id,
-       :review_reason
-FROM jobs j WHERE j.id=:reviewed_job_id;
+### Offline dispatch review
+
+Before upgrading, back up the stopped database, files and state. If migration
+stops immediately before `076_job_dispatch`, keep traffic, workers and other
+writers stopped. Follow [offline review](authorization-preflight.md#offline-review-before-job-dispatch)
+for the locked checkpoint, private stdin/stdout requirements and activation
+if pending. Resolve earlier gates separately. Authenticate **each command**
+as an active protected Administrator in the Job's company with no forced
+password change. Neither a legacy label nor host access qualifies.
+
+```sh
+umask 077
+freefsm -config /path/to/config -upgrade-review dispatch-review <request.json >job-review.json
 ```
 
-`reviewed_plan` must explicitly contain every key:
+1. For each reported Job, supply `email`, `password` and numeric `job_id`
+   in `request.json`. Inspect the returned `job_id` and `source` privately:
+   the full Job and its assignment rows ordered by relationship ID. Check
+   both representations and the company timezone. Never infer a person,
+   primary assignment, offset, interval or historical acknowledgment.
+2. Prepare `decision.json` **after review** with `email`, `password`, the
+   same `job_id`, the complete unchanged `source` object, a nonblank `reason`
+   and a `plan` object. Preserve numeric precision and nulls. Exclude secrets
+   from the reason. The following illustrates only `plan`; include every key:
 
 ```json
 {
@@ -104,26 +114,49 @@ FROM jobs j WHERE j.id=:reviewed_job_id;
 ```
 
 Use JSON `null` for absent interval/window/date values and `[]` for no assignees.
-Every instant requires an explicit offset. All recorded normalized assignees
-must be retained in this mapping; an ordinary post-cutover dispatch can remove
-one prospectively. Existing assignment IDs and historical labels are preserved;
+Use absolute RFC 3339 timestamps with `Z` or an explicit `±HH:MM` offset for
+every instant. Supply `assignee_ids` as unique numeric IDs. Retain all existing
+relational assignees and resolvable JSON `user_id` values. A conflicting
+`preserved_user_id` requires human review. Keep this form metadata in the
+original source; it never requires adding that person as a current assignee.
+An ordinary post-cutover dispatch can remove an assignee prospectively.
+Existing assignment IDs and historical labels are preserved;
 labels are no longer operational semantics. Legacy visits remain recorded
 historical source, never additional schedules. New relationships may only name
-reviewed same-company people. The reviewer must currently be an enabled product
-user with the protected Administrator identity, not merely a legacy Role label
-or host operator. Stale/incomplete/invalid mappings reject atomically. The source,
-reviewer, review time and reason become immutable cutover evidence; they do not
-claim historical dispatch approval.
+reviewed same-company people. Use an ordered interval and an arrival window
+containing its start. The decision records a current review only.
 
-An explicitly recorded legacy user ID may be normalized while that user is
-disabled; it remains unavailable and is never enabled by migration. This narrow
+An existing relationship or recorded JSON `user_id` may be retained while
+disabled. Stop on unresolved conflicts. The user remains unavailable and
+is never enabled by migration. This narrow
 cutover exception does not permit new disabled selections. The migration holds
 the shared authority fence and restores the normal availability trigger in the
 same transaction; failures roll back the temporary trigger change as well.
 
-Take the ordinary database/files backup before upgrade. A stopped migration
-does not serve a partially upgraded application. Retry only after the source and
-explicit mapping agree; use the documented binary-plus-backup rollback process.
+### Retry and earlier staged approvals
+
+Submit the reviewed decision:
+
+```sh
+freefsm -config /path/to/config -upgrade-review approve-dispatch <decision.json >result.json
+```
+
+`approve-dispatch` returns `{}` after staging or replacing that Job's decision
+and recording `cutover.dispatch.approve` atomically. The latest maintenance
+audit must match the reviewer and Role and bind the Job ID, source, plan,
+reviewer, review time and reason by digest. **Re-review every legacy staged
+approval lacking this audit**, even for a Job otherwise requiring no review.
+Use the two commands above to replace it. Never create or edit approval or
+audit rows manually.
+
+Staging does not complete validation. Run `freefsm -config /path/to/config -migrate`
+separately. Under lock the runner and migration recheck the audit, current
+authority, exact source, dates, intervals and retained IDs. A failure rolls
+back that migration; earlier migrations, activation and staged decisions can
+survive. Check the ledger, approvals and audit after interruption or lost
+output. A repeated approval writes a new decision and audit. Fetch the source
+again and review corrections before resubmitting. Keep access closed until
+migration succeeds; use the documented binary-plus-backup process for rollback.
 
 ## Acceptance evidence
 

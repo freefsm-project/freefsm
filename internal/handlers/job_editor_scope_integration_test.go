@@ -15,6 +15,35 @@ import (
 	"github.com/freefsm-project/freefsm/internal/ent/status"
 )
 
+func TestJobEditorsRetainHistoricalAssetSlotHTTP(t *testing.T) {
+	pool, client, router, sessions, company, admin := permissionHTTPFixture(t)
+	ctx := context.Background()
+	cookie := sessionCookie(t, ctx, sessions, admin)
+	c := client.Customer.Create().SetCompanyID(company).SetDisplayName("Owner").SaveX(ctx)
+	typ := client.AssetType.Create().SetCompanyID(company).SetName("Equipment").SaveX(ctx)
+	asset := client.Asset.Create().SetCompanyID(company).SetCustomerID(c.ID).SetOwnershipClass("customer_owned").SetAssetTypeID(typ.ID).SetName("Historical equipment").SaveX(ctx)
+	j := client.Job.Create().SetCompanyID(company).SetCustomerID(c.ID).SetAssetID(asset.ID).SetJobType("Work").SaveX(ctx)
+	path := fmt.Sprintf("/jobs/%d", j.ID)
+	_, err := pool.Exec(ctx, `UPDATE job_asset_links SET operational=false,unlinked_at=clock_timestamp() WHERE job_id=$1`, j.ID)
+	historyCheck(t, err)
+	edit := requestBody(t, router, cookie, "GET", path+"/edit", 200)
+	if !regexp.MustCompile(`<select[^>]*id="job-asset-select"[^>]*disabled[^>]*data-selected="0"`).MatchString(edit) {
+		t.Fatal("historical Asset selected as current in details")
+	}
+	links := requestBody(t, router, cookie, "GET", path+"/links", 200)
+	assertContains(t, links, `value="retain" selected`)
+	masterPost(t, router, cookie, path+"/links", url.Values{"asset_id": {"retain"}}, 303)
+	got := client.Job.GetX(ctx, j.ID)
+	if got.AssetID == nil || *got.AssetID != asset.ID {
+		t.Fatal("saving relationships erased the historical selection")
+	}
+	refs, err := authorization.New(pool).LinkedJobAssets(ctx, authorization.Actor{UserID: admin}, j.ID)
+	historyCheck(t, err)
+	if len(refs) != 1 || refs[0].Operational || !refs[0].Unlinked {
+		t.Fatal("saving relationships revived a historical Asset link")
+	}
+}
+
 func TestJobEditorsRespectMasterScopeHTTP(t *testing.T) {
 	pool, client, router, sessions, company, admin := permissionHTTPFixture(t)
 	ctx := context.Background()

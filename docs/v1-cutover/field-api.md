@@ -78,6 +78,28 @@ by a first/primary choice or a synthetic zero.
 | History | `authorization/subtasks.go`, `job_execution.go`, `job_field_sync.go`: retain exact-revision attribution, `subtask_history`, `job_notes_history`, activity and immutable audit. Receipt lookup after scope loss does not grant parent access. No historical events inferred from current editor, timestamps, labels or sort order. |
 | Backup and recovery | Whole-database archive includes sessions, inventory, pairings, links, history, receipts and sync state. `backup/database.go` revokes restored sessions and rotates epoch; `127_restore_email_policy` keeps email off. Rollback restores the prior generation. Follow [session recovery](../session-lifecycle.md): ordinary invalidation purges; epoch mismatch locks recoverable pending work until fresh pairing and sync, then discard inaccessible intent and explicitly reconcile the rest. No old epoch means no restore distinction. Post-backup outcomes may be missing. |
 
+### Phase 2 checklist operations (5ac2da6 plus working edits)
+
+`authorization/job_field_sync.go` supplies current entries, the review flag
+and independent capabilities. At `5ac2da6`, the reference clients accepted
+truthy positional identifiers and the generic batch serializer merged queued
+intent and routing metadata without checking the Subtask binding.
+`api/v1/reference/{subtasks-reference,offline-notes-client}.cjs` now check UUID
+identity and completion revision and a boolean desired state. Protected staging
+also requires an explicit clear review flag. Before `protected-field-client.cjs`
+marks a batch unknown, the Job client checks the outgoing operation ID,
+Job target and Subtask ID against the staged record. Invalid work stops for
+review without sending or deriving a replacement from the next snapshot.
+Reconcile uncertain receipts before any replacement; preserve the captured
+revision across drift. Existing authorization-loss purge still applies.
+
+Trace server admission through `api/v1/operation_batches.go` and
+`authorization/{operation_batches,subtasks}.go` (`submitSubtaskBound`).
+Check `api/v1/testdata/pending-authority.test.cjs`,
+`api/v1/testdata/job-field-sync-http.cjs` and `TestSubtaskOfflineReferenceHarness`.
+These checks do not establish compatibility with
+unidentified installed queues.
+
 ## Verification and release gate
 
 After applying the named expansions, retain this read-only exception inventory

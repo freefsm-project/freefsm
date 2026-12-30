@@ -26,6 +26,19 @@ confirmed stale download returns the original bytes.
 | Capture and concurrency | `Service.transaction` takes advisory lock 190019, shared by the statement-level `job_asset_link_write_lock` through `master_write_lock` (058/076). `savePDFVersion` locks document, Customer, Job and selected Asset rows and rechecks access and source before insert and audit. The fence covers link updates **and inserts**; a row lock alone would miss a newly inserted link. An earlier review isn't a reservation. |
 | History and Delivery | `document_pdf_versions` retains exact source and bytes. Stale confirmation selects that version; `pdf_delivery.go` checks the selection. ADR 0004 requires immutable Delivery content and attachment on retry. No rewrite, regeneration or inferred historical selection during migration, backup or recovery. |
 
+### Phase 2 source review (`5ac2da6` plus working edits)
+
+`InvoiceHandler.Show` calls `authorization.Service.InvoiceAsset` for a
+visible Job. That reader and `pdfSource` share `invoiceAssetJoin`; neither
+selects by link order. `authorization/job_assets.go` (`ChangeJobAsset`)
+can leave a distinct operational link when the selected one is unlinked.
+The new `selection-cleared` case in
+`internal/handlers/pdf_invoice_asset_test.go` adds a second link through
+HTTP, removes the selected one and checks the blank slot and remaining link.
+It expects no substitution in detail or field PDF source, rejection of the
+old generation intent and identical confirmed historical bytes.
+No production selection change was needed.
+
 **Contraction blocked.** Removing the slot or changing the singular output
 requires a reviewed selection contract and evidence for all remaining Job
 writers/readers. This slice establishes neither all/subset/primary semantics

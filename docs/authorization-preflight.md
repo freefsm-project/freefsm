@@ -1,8 +1,10 @@
 # Customer authorization and Administrator-reviewed cutover
 
-Migration 055 expands authorization non-destructively. Existing installations
-must complete an authenticated Product Administrator review at
-`/settings/authorization` before Customer authorization becomes available.
+Source baseline `5ac2da6`. Migration 055 expands authorization non-destructively.
+Installations upgrading with existing users and no activated memberships
+must complete authenticated Product Administrator review before Customer
+authorization becomes available. Use `/settings/authorization` after migration
+or [offline review](#offline-review-before-job-dispatch) at the dispatch checkpoint.
 The standalone inventory command remains read-only; it never approves cutover.
 
 ## Run the inventory
@@ -70,11 +72,70 @@ No recorded grants can be reconstructed from these labels. The production
 upgrade must preserve the discriminator as a recorded legacy fact, rather than
 reinterpret it as a v1 grant set or invent grant-edit history.
 
-## Approved existing-installation workflow
+## Existing-installation workflow
+
+**Check dispatch before upgrade.** The authorization inventory does not check
+Job data. Back up the stopped installation, including database, files and state.
+Migration 055 records transitional reviewers but leaves memberships unset.
+Startup runs migrations before serving the review UI. If `076_job_dispatch`
+stops for review, follow the offline procedure below.
+
+### Offline review before Job dispatch
+
+**Phase 3 working changes.** Stop the service, automatic restarts, workers and
+other writers for the entire review. Use the installation's binary, service
+identity and configuration. Each invocation takes the service lock, runs
+startup recovery and preflight, and requires a non-fresh ledger containing
+exactly the migrations preceding `076_job_dispatch` through
+`076_commercial_revision`. It exits before migration, listeners or workers.
+Locks do not span commands. Never edit the ledger to reach this checkpoint.
+
+```sh
+umask 077
+freefsm -config /path/to/config -upgrade-review review <request.json >review.json
+```
+
+Run in a private directory with new output files. Replace `review` with one
+action below; only `-config` may accompany `-upgrade-review`. Supply **one**
+UTF-8 JSON object (≤16 MiB, nesting ≤128, no duplicate keys) via stdin from
+a pipe or regular file owned by the effective user with no group or other
+permissions. Use a private pipe where possible. Every request requires
+`email` and `password` plus exactly the listed fields. Keep credentials out
+of arguments, shell history, logs and retained evidence. Remove temporary
+credential files promptly. Protect stdout as private identity or Job data;
+diagnostics go to stderr and any configured log. Successful writes return `{}`.
+
+Each command authenticates an enabled, company-linked Product User with no
+forced password change. The transaction rechecks credentials and authority;
+no browser session is issued. While pending, use an original 055 frozen
+approver who still has `admin`. If already activated, go directly to
+[dispatch review](job-dispatch.md#offline-dispatch-review).
+
+| Action | Additional JSON fields | Decision or output |
+| --- | --- | --- |
+| `review` | none | Read `snapshot`, `ready`, `catalog`, `roles` and `users`. Available only while pending. |
+| `save-role` | `snapshot`, `role_id`, `name`, `grants` | Optional. Use `0` to create or an existing nonprotected ID to edit. Supply the complete [grant array](#role-grant-editor), including `[]` for none. Recheck affected approvals. |
+| `approve-user` | `snapshot`, `user_id`, `role_id` | Choose one Role explicitly for each account, including disabled accounts and the reviewer. Use numeric IDs from `review`. |
+| `cutover` | `snapshot` | After a final review of all decisions and grants, activate memberships and commit the audit. |
+
+Run `review` again after **each** change and use its current snapshot for the
+next write. Resolve stale or invalid decisions before activation. Ensure an
+enabled protected Administrator in the reviewer's company has a usable
+password and no forced change; the stored hash check cannot prove login.
+After activation reauthenticate as an eligible protected Administrator for
+each Job's company. Legacy approver status expires at activation.
+
+Each write commits independently. If output is lost, verify current decisions,
+readiness and audit before retrying; a pending review cannot be reopened after
+activation. If no eligible reviewer can authenticate, keep access closed and
+resolve access on the prior installation using the documented rollback process.
+
+### Browser review after migration
 
 Run the inventory before migrating a legacy installation, then inspect its
 recorded identities, role discriminator values, and any unknown storage. The
-inventory fingerprint is evidence, not authority. After migration:
+inventory fingerprint is evidence, not authority. Once all migrations succeed
+and authorization is still pending:
 
 1. An existing authenticated Product Administrator opens **Authorization
    review**. Migration records the identities that had the actual legacy
@@ -122,8 +183,10 @@ If an account, membership or Role changes before submission, reload and
 review the current grants before assigning. Direct changes to `users.role`
 are rejected.
 
-### Account consumers at `641f96f`
+### Historical account consumer review at `641f96f`
 
+These observations describe that revision. For current authority and retained
+compatibility fields see the [authorization ledger](v1-cutover/authorization.md).
 Source paths below are relative to `internal/`.
 
 - **First account:** `handlers/setup.go` locks and rechecks that `users` is
@@ -144,6 +207,8 @@ Source paths below are relative to `internal/`.
 - **Field display:** A newly created protected Administrator can therefore
   see `tech` in `/me` (`api/v1/auth.go:makeUserDTO`). Keep this display value
   out of mapping decisions; see the [API identity contract](v1-cutover/authorization.md#legacy-role-consumers-at-fe7dfa8).
+
+### Role grant editor
 
 The editor accepts a JSON array of closed catalog entries, for example:
 
@@ -172,7 +237,7 @@ requires Job View J or A; it never permits master editing.
 A Role can combine independent valid scopes (for example Time View O and J)
 without widening them to All Records. Each scope retains its own target anchor.
 
-## Migrated versus legacy boundary
+## Customer authorization at `5ac2da6`
 
 `internal/authorization` owns Customer operational View/Create/Edit, closed
 Customer context, the explicit grant model and sealed authority management.
@@ -200,12 +265,10 @@ Its Customer selector contains only the explicit assigned Job's Customer when
 the user has Context rather than All Records. Document renderers similarly use
 only allowed contextual names/contact data instead of reopening the master.
 
-The catalog also declares future-domain permissions and initial grants. Their
-business actions migrate in their owning slices. Jobs, documents, settlement,
-collaboration and other masters retain their legacy action rules; those rules
-cannot bypass the migrated Customer boundary or authorize Customer details
-writes. In particular, the optional legacy settlement/related-work panels retain
-their own authority checks; Customer operational access alone does not authorize
+Jobs, documents, settlement, collaboration and other masters have their own
+[authorization and record-scope checks](v1-cutover/README.md#contract-decisions).
+Legacy Role labels confer no operational grants. Check each related record
+and action independently; Customer operational access alone does not authorize
 financial actions. Billing/tax fields and the financial panel additionally
 require Customer financial View. Closed Context never enters the master page.
 
@@ -219,7 +282,10 @@ deferred database invariant protects the last enabled authenticatable
 Administrator even through legacy writers. Audit failure rolls back effects;
 denials produce security logs, not success audit.
 
-## Evidence
+## Coverage references
+
+These references identify tests, not results for `5ac2da6`. See the
+[fixture ledger](v1-cutover/fixtures.md) for build-specific evidence and gaps.
 
 - `internal/authorization/authorization_integration_test.go`: actual migrations,
   explicit review and stale snapshots, scope/prerequisite rejection, immutable
@@ -249,8 +315,8 @@ compatible parent View; the actual resource/facet must still be authorized at
 runtime. Recorded invalid grants are preserved but do not provide effective
 authority. The Role editor reports missing prerequisites for explicit repair;
 pending approvals for affected Roles are invalidated. Missing views are never
-auto-granted to existing nonprotected Roles. Job runtime authorization remains
-with its owning slice.
+auto-granted to existing nonprotected Roles. Job actions require their own
+runtime checks.
 
 Migration 057 shares `internal/protectedaudit` between authorization mutations
 and host recovery. Product events retain their effective Role and scope; host
@@ -261,4 +327,5 @@ Credentials, session/recovery revocation, ordinary activity and immutable recove
 audit commit together. Historical ordinary activity is not promoted into invented
 immutable history. No audit browsing interface is introduced.
 
-See `docs/v1-integration-19-107.md` for the full catalog review and regression evidence.
+See the [historical integration review](v1-integration-19-107.md) for earlier
+catalog and regression evidence.

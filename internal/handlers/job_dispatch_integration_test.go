@@ -532,6 +532,29 @@ func TestJobDispatchInvalidWholeProposalAndNoopHTTP(t *testing.T) {
 	}
 }
 
+func TestJobDispatchDetailsIgnoreStaleAssignmentProjectionHTTP(t *testing.T) {
+	_, client, router, sessions, company, admin := permissionHTTPFixture(t)
+	ctx := context.Background()
+	cookie := sessionCookie(t, ctx, sessions, admin)
+	c := client.Customer.Create().SetCompanyID(company).SetDisplayName("Dispatch owner").SaveX(ctx)
+	raw := fmt.Sprintf(`[{"user_id":%d,"name":"Projection only"}]`, admin)
+	j := client.Job.Create().SetCompanyID(company).SetCustomerID(c.ID).SetJobType("Original").SetAssignments(raw).SaveX(ctx)
+	path := fmt.Sprintf("/jobs/%d", j.ID)
+	assertNotContains(t, requestBody(t, router, cookie, "GET", path, 200), "Projection only")
+	in := url.Values{"form_mode": {"edit"}, "job_id": {fmt.Sprint(j.ID)}, "job_type": {"Unexpected"}, "assignments": {raw}}
+	masterPost(t, router, cookie, path, in, 409)
+	if client.JobAssignment.Query().Where(jobassignment.JobIDEQ(j.ID)).ExistX(ctx) {
+		t.Fatal("echoed JSON created an assignment outside Dispatch")
+	}
+	client.Job.UpdateOneID(j.ID).SetAssignments("[]").SaveX(ctx)
+	row := client.JobAssignment.Create().SetJobID(j.ID).SetUserID(admin).SaveX(ctx)
+	in.Set("assignments", "[]")
+	masterPost(t, router, cookie, path, in, 409)
+	if !client.JobAssignment.Query().Where(jobassignment.IDEQ(row.ID)).ExistX(ctx) || client.Job.GetX(ctx, j.ID).JobType != j.JobType {
+		t.Fatal("empty projection cleared a retained assignment or committed details")
+	}
+}
+
 func TestJobDispatchDetailsCannotBypassReviewHTTP(t *testing.T) {
 	_, client, router, sessions, company, admin := permissionHTTPFixture(t)
 	ctx := context.Background()

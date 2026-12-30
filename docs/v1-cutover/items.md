@@ -27,6 +27,27 @@ and sync (`authorization/item*.go`) accept matching company or NULL.
 for base, Pricebook and Cost. Field lookup/sync excludes Cost. Item Activity
 now distinguishes SQL NULL from zero (`TestItemActivityDistinguishesSharedFromExplicitZeroCompany`).
 
+### Phase 2 source review (`5ac2da6` plus working edits)
+
+`handlers/items.go` sends edits to `authorization/item.go`. At the baseline,
+`SaveItem` checked eligibility without locking, then updated by ID alone.
+An independent writer changing NULL to another company outside advisory
+lock 190019 could commit while the update waited. The edit could then
+modify the other company's row. The working edit reads the eligible audit
+before-image `FOR UPDATE`, including `deleted_at IS NULL` for edits.
+`SetItemArchived` also locks its scoped before-image for archive/restore.
+Neither operation assigns ownership. `TestItemEditRechecksSharedOwnershipAfterRowWait`
+in `internal/handlers/item_permissions_integration_test.go` exercises a shared
+edit, a concurrent ownership change and expected HTTP 404 with the prior
+name preserved.
+
+`authorization/item_selection.go` already checks new selections under
+`FOR SHARE`; `item_catalog.go` uses the same company-or-NULL condition for
+active, unarchived field lookup and sync. Existing commercial captures
+remain independent of the current Item. No selection predicate changed.
+
+### Outstanding review
+
 Before contracting, inventory all unresolved IDs, including archived rows:
 
 ```sql

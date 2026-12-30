@@ -1,11 +1,15 @@
 package database
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestRestoreAndListMigrationParents(t *testing.T) {
@@ -47,6 +51,45 @@ func TestRestoreAndListMigrationParents(t *testing.T) {
 				t.Fatalf("canonical parent rejected: %v", err)
 			}
 			if parent == "list" {
+				hash, err := bcrypt.GenerateFromPassword([]byte("list-upgrade-fixture"), bcrypt.MinCost)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var companyID, userID int64
+				err = db.Pool.QueryRow(ctx, `INSERT INTO users(company_id,email,password_hash,name,role,authorization_role_id)
+					SELECT company_id,'list@example.test',$1,'List fixture','admin',1 FROM company_settings
+					RETURNING company_id,id`, string(hash)).Scan(&companyID, &userID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				const firstSave = `INSERT INTO list_states(company_id,user_id,list_key,values_query)
+					VALUES($1,$2,'jobs','q=fictional') ON CONFLICT DO NOTHING RETURNING revision`
+				var revision int64
+				for _, constraint := range []string{
+					`UNIQUE (user_id, list_key) DEFERRABLE`,
+					`EXCLUDE USING btree (list_key WITH =) DEFERRABLE`,
+				} {
+					if _, err := db.Pool.Exec(ctx, `ALTER TABLE list_states ADD CONSTRAINT extra_arbiter `+constraint); err != nil {
+						t.Fatal(err)
+					}
+					err := db.Pool.QueryRow(ctx, firstSave, companyID, userID).Scan(&revision)
+					var pgErr *pgconn.PgError
+					if !errors.As(err, &pgErr) || pgErr.Code != "55000" {
+						t.Fatalf("first save with %s: expected SQLSTATE 55000, got %v", constraint, err)
+					}
+					if err := db.CheckMigrationSource(ctx); err == nil || !strings.Contains(err.Error(), "list_states uniqueness") {
+						t.Fatalf("expected rejection of %s alongside primary key, got %v", constraint, err)
+					}
+					if _, err := db.Pool.Exec(ctx, `ALTER TABLE list_states DROP CONSTRAINT extra_arbiter`); err != nil {
+						t.Fatal(err)
+					}
+					if err := db.CheckMigrationSource(ctx); err != nil {
+						t.Fatalf("canonical list parent rejected after removing %s: %v", constraint, err)
+					}
+				}
+				if err := db.Pool.QueryRow(ctx, firstSave, companyID, userID).Scan(&revision); err != nil || revision != 1 {
+					t.Fatalf("canonical first save: revision=%d, err=%v", revision, err)
+				}
 				if _, err := db.Pool.Exec(ctx, `ALTER TABLE list_states ALTER COLUMN revision DROP DEFAULT`); err != nil {
 					t.Fatal(err)
 				}

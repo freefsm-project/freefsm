@@ -27,6 +27,16 @@ func (s *Service) JobLinks(ctx context.Context, a Actor, id int64) (JobLinks, er
 		if err := tx.QueryRow(ctx, `SELECT customer_id,coalesce(project_id,0),coalesce(location_id,0),coalesce(asset_id,0) FROM jobs WHERE id=$1`, id).Scan(&customer, &out.ProjectID, &out.LocationID, &out.AssetID); err != nil {
 			return err
 		}
+		if out.AssetID != 0 && p.Allows("asset.view", All) {
+			var linked bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM job_asset_links
+				WHERE job_id=$1 AND asset_id=$2 AND customer_id=$3 AND operational AND unlinked_at IS NULL)`, id, out.AssetID, customer).Scan(&linked); err != nil {
+				return err
+			}
+			if !linked {
+				out.AssetID, out.RetainAsset = 0, true
+			}
+		}
 		for _, entry := range []struct {
 			kind, table, label, owner string
 			current                   *int64
@@ -46,7 +56,7 @@ func (s *Service) JobLinks(ctx context.Context, a Actor, id int64) (JobLinks, er
 			if entry.kind == "location" {
 				extra = " AND object_type='customer'"
 			}
-			*entry.retain = *entry.current != 0
+			*entry.retain = *entry.retain || *entry.current != 0
 			rows, err := tx.Query(ctx, `SELECT id,`+entry.label+`||CASE WHEN deleted_at IS NOT NULL THEN ' (archived)' ELSE '' END FROM `+entry.table+` WHERE company_id=$1 AND `+entry.owner+`=$2`+extra+` AND (deleted_at IS NULL OR (id=$3 AND $4)) ORDER BY id`, p.CompanyID, customer, *entry.current, p.Allows(entry.kind+".archived.view", All))
 			if err != nil {
 				return err
