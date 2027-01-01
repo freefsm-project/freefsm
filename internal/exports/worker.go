@@ -151,7 +151,7 @@ func (s *Service) Run(ctx context.Context, control *instancecontrol.Control, ref
 			if refresh != nil {
 				err = refresh()
 			}
-			if err == nil {
+			if err == nil && workCtx.Err() == nil {
 				_, err = s.ProcessOne(workCtx)
 			}
 			release()

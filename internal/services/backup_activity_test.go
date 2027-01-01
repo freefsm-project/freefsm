@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/freefsm-project/freefsm/internal/backup"
+	"github.com/freefsm-project/freefsm/internal/backupactivity"
 	"github.com/freefsm-project/freefsm/internal/ent/activitylog"
 	"github.com/freefsm-project/freefsm/internal/objectref"
 )
@@ -19,7 +19,7 @@ func TestBackupActivityHistoricalActorAndReplay(t *testing.T) {
 	const companyID int64 = 42
 	client.CompanySettings.Create().SetCompanyID(companyID).SetBusinessName("Restored company").SaveX(ctx)
 	unrelated := client.User.Create().SetCompanyID(companyID).SetName("Unrelated restored user").SetEmail("restored@example.test").SetPasswordHash("hash").SetRole("admin").SaveX(ctx)
-	event := backup.ActivityEvent{Key: "restore-outcome-test", Action: "restore_completed", OccurredAt: time.Date(2026, 1, 2, 3, 4, 5, 123456000, time.UTC), Actor: backup.ActivityActor{ID: unrelated.ID, CompanyID: 9876, Name: "Original administrator", CompanyName: "Destination before restore"}, SourceName: "Backup source"}
+	event := backupactivity.Event{Key: "restore-outcome-test", Action: "restore_completed", OccurredAt: time.Date(2026, 1, 2, 3, 4, 5, 123456000, time.UTC), Actor: backupactivity.Actor{ID: unrelated.ID, CompanyID: 9876, Name: "Original administrator", CompanyName: "Destination before restore"}, SourceName: "Backup source"}
 	svc := NewActivityService(client, objectref.NewEntDirectory(client))
 	var schema string
 	if err := fixture.db.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
@@ -68,7 +68,7 @@ func TestBackupActivityHistoricalActorAndReplay(t *testing.T) {
 }
 
 func TestBackupActivityMetadataAllowlist(t *testing.T) {
-	event := backup.ActivityEvent{Key: "private-event-key", Action: "restore_failed", OccurredAt: time.Now(), Actor: backup.ActivityActor{ID: 71, CompanyID: 91, Name: "Original administrator"}, FailureCategory: "storage", FailurePhase: "install", FailureMessage: "Not enough disk space", DiagnosticID: "safe-diagnostic-id"}
+	event := backupactivity.Event{Key: "private-event-key", Action: "restore_failed", OccurredAt: time.Now(), Actor: backupactivity.Actor{ID: 71, CompanyID: 91, Name: "Original administrator"}, FailureCategory: "storage", FailurePhase: "install", FailureMessage: "Not enough disk space", DiagnosticID: "safe-diagnostic-id"}
 	encoded, err := backupActivityMetadata(event)
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +88,7 @@ func TestBackupActivityMetadataAllowlist(t *testing.T) {
 }
 
 func TestBackupActivityRejectsIncompleteFacts(t *testing.T) {
-	for _, event := range []backup.ActivityEvent{{}, {Key: "key", Action: "unknown", OccurredAt: time.Now(), Actor: backup.ActivityActor{Name: "Admin"}}} {
+	for _, event := range []backupactivity.Event{{}, {Key: "key", Action: "unknown", OccurredAt: time.Now(), Actor: backupactivity.Actor{Name: "Admin"}}} {
 		if _, err := backupActivityMetadata(event); err == nil {
 			t.Fatal("invalid event accepted")
 		}

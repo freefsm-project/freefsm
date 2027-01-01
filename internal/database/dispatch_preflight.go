@@ -1,11 +1,12 @@
 package database
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
-	"regexp"
 	"strings"
 	"time"
 
@@ -36,14 +37,20 @@ const dispatchDigest = `encode(sha256(convert_to(jsonb_build_array(
 	a.job_id,a.source,a.plan,a.reviewer_id,extract(epoch FROM a.reviewed_at),a.reason
 )::text,'UTF8')),'hex')`
 
-// time.Parse alone accepts out-of-range offset minutes and single-digit hours.
-var dispatchInstant = regexp.MustCompile(`T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+// Both the source and plan go through jsonb, which silently drops duplicate
+// keys. Use the review token walk without workflow envelope case folding.
+func validDispatchJSON(raw json.RawMessage) bool {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	return json.Valid(raw) && checkWorkflowReviewKeys(d, false) == nil
+}
 
 func validateDispatchPlan(plan json.RawMessage) error {
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(plan, &fields) != nil || len(fields) != 6 {
+	if !validDispatchJSON(plan) || json.Unmarshal(plan, &fields) != nil || len(fields) != 6 {
 		return errors.New("dispatch plan must contain exactly the six documented fields")
 	}
+	instants := make(map[string]time.Time, 4)
 	for _, key := range []string{"start", "end", "arrival_start", "arrival_end", "due_date"} {
 		if string(fields[key]) == "null" {
 			continue
@@ -53,12 +60,27 @@ func validateDispatchPlan(plan json.RawMessage) error {
 			return errors.New("dispatch plan requires explicit string or null schedule fields")
 		}
 		if key == "due_date" {
-			if date, err := time.Parse(time.DateOnly, value); err != nil || date.Year() == 0 {
+			if _, ok := parsePostgresDate(value); !ok {
 				return errors.New("dispatch plan requires a valid YYYY-MM-DD due date")
 			}
-		} else if instant, err := time.Parse(time.RFC3339, value); err != nil || instant.Year() == 0 || !dispatchInstant.MatchString(value) {
-			return errors.New("dispatch plan requires absolute RFC3339 instants with explicit offsets")
+			continue
 		}
+		instant, ok := parsePostgresInstant(value)
+		if !ok {
+			return errors.New("dispatch plan requires RFC3339 instants with Z or offsets within ±15:59 and microsecond precision")
+		}
+		instants[key] = instant
+	}
+	// Match 076's timestamptz comparisons, including both arrival boundaries.
+	start, hasStart := instants["start"]
+	end, hasEnd := instants["end"]
+	if hasStart != hasEnd || (hasStart && !start.Before(end)) {
+		return errors.New("dispatch plan requires both start and end with start before end, or neither")
+	}
+	open, hasOpen := instants["arrival_start"]
+	closeAt, hasClose := instants["arrival_end"]
+	if hasOpen != hasClose || (hasOpen && (!hasStart || open.After(start) || closeAt.Before(start))) {
+		return errors.New("dispatch plan requires both arrival bounds containing the scheduled start, or neither")
 	}
 	var ids []int64
 	if json.Unmarshal(fields["assignee_ids"], &ids) != nil || ids == nil {
@@ -77,7 +99,7 @@ func validateDispatchPlan(plan json.RawMessage) error {
 // RecordDispatchApproval stages one authenticated maintenance decision. The
 // caller authenticates the reviewer and owns commit/rollback of this transaction.
 func RecordDispatchApproval(ctx context.Context, tx pgx.Tx, reviewerID, jobID int64, source, plan json.RawMessage, reason string) error {
-	if strings.TrimSpace(reason) == "" || !json.Valid(source) {
+	if strings.TrimSpace(reason) == "" || !validDispatchJSON(source) {
 		return errors.New("dispatch approval requires source, plan and reason")
 	}
 	if err := validateDispatchPlan(plan); err != nil {
@@ -121,9 +143,25 @@ func preflightDispatch(ctx context.Context, tx pgx.Tx) error {
 	if err := lockDispatchInput(ctx, tx); err != nil {
 		return err
 	}
+	// Previously staged decisions also need to be lossless before 076 casts
+	// the reviewed strings to timestamps.
+	rows, err := tx.Query(ctx, `SELECT job_id,plan FROM job_dispatch_legacy_approvals ORDER BY job_id`)
+	if err != nil {
+		return err
+	}
+	var plan json.RawMessage
+	var jobID int64
+	if _, err := pgx.ForEachRow(rows, []any{&jobID, &plan}, func() error {
+		if err := validateDispatchPlan(plan); err != nil {
+			return fmt.Errorf("Job dispatch requires Administrator review for Job %d: %w", jobID, err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
 	// Only the latest decision for each Job can be used. The original SQL
 	// independently validates every approval against the live source and Role.
-	_, err := tx.Exec(ctx, `DO $$ DECLARE missing text; BEGIN
+	_, err = tx.Exec(ctx, `DO $$ DECLARE missing text; BEGIN
 		IF EXISTS (SELECT FROM job_dispatch_legacy_approvals a
 			LEFT JOIN users u ON u.id=a.reviewer_id
 			LEFT JOIN LATERAL (SELECT actor_id,role_id,detail FROM authorization_audit

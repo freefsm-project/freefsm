@@ -100,6 +100,10 @@ func (m *Manager) VerifyAdmission(data json.RawMessage) error {
 	if _, err = m.readResolution(b, resolutionReady); err != nil {
 		return err
 	}
+	return m.verifyGeneration(b)
+}
+
+func (m *Manager) verifyGeneration(b resolutionBinding) error {
 	generation, err := m.resolutionGeneration()
 	if err != nil {
 		return err
@@ -173,16 +177,26 @@ func (m *Manager) advanceResolution(b resolutionBinding, stage resolutionStage) 
 // verifyInstalled runs against the actual destination while exclusive admission
 // is held. Journal selection still owns recovery; this is not a second engine.
 func (m *Manager) verifyInstalled(ctx context.Context) error {
-	if _, err := m.mappings(ctx); err != nil {
+	files, err := inventory(ctx, m.cfg.UploadDir)
+	if err != nil {
+		return err
+	}
+	if err := m.verifyInstalledData(ctx, files); err != nil {
 		return err
 	}
 	if err := m.verifyInstalledCredentials(ctx, false); err != nil {
 		return err
 	}
-	if _, err := inventory(ctx, m.cfg.UploadDir); err != nil {
+	return syncDir(m.cfg.UploadDir)
+}
+
+func (m *Manager) verifyInstalledFiles(ctx context.Context, includeLogos bool) error {
+	files, err := inventory(ctx, m.cfg.UploadDir)
+	if err != nil {
 		return err
 	}
-	return syncDir(m.cfg.UploadDir)
+	_, err = m.fileMappings(ctx, files, includeLogos)
+	return err
 }
 
 func (m *Manager) retainedBinding() (resolutionBinding, error) {
@@ -287,6 +301,42 @@ type Startup struct {
 	done            bool
 }
 
+// CheckMigrationFiles checks the source before any pending migration can
+// commit. Finish still verifies the resulting generation before admission.
+func (s *Startup) CheckMigrationFiles(ctx context.Context, includeLogos bool) error {
+	if s.done || s.m == nil {
+		return ErrRecoveryRequired
+	}
+	return safeMigrationFileError(s.m.verifyInstalledFiles(ctx, includeLogos))
+}
+
+// Startup logs the returned error. Only engine reasons are fixed literals;
+// filesystem, driver and wrapper messages can contain private source data.
+func safeMigrationFileError(err error) error {
+	if _, ok := err.(*engineError); ok || err == nil {
+		return err
+	}
+	return &migrationFileError{cause: err}
+}
+
+type migrationFileError struct{ cause error }
+
+func (e *migrationFileError) Unwrap() error { return e.cause }
+
+func (e *migrationFileError) Error() string {
+	var engine *engineError
+	switch {
+	case errors.As(e.cause, &engine):
+		return engine.reason
+	case errors.Is(e.cause, context.Canceled):
+		return context.Canceled.Error()
+	case errors.Is(e.cause, context.DeadlineExceeded):
+		return context.DeadlineExceeded.Error()
+	default:
+		return "cannot verify source uploads; check storage access and database read permissions"
+	}
+}
+
 func (m *Manager) recoveryFailure(err error) error {
 	err = classified(FailureRecoveryRequired, err)
 	m.reportFailure(err, "recovering")
@@ -340,12 +390,23 @@ func (m *Manager) recoverClosed(ctx context.Context) error {
 		if err = json.Unmarshal(b, &j); err != nil {
 			return err
 		}
-		return m.resolve(ctx, j)
-	}
-	if !errors.Is(err, os.ErrNotExist) {
+		// Replacement advances the generation before the journal selects its
+		// outcome. Let recovery retain the resulting binding first.
+		if err = m.resolve(ctx, j); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	// A missing journal only means there is no journal to execute. Finish still
-	// reconciles retained identity, installed state, activity and cleanup.
-	return nil
+	// Even without a journal, reject a generation change before the caller
+	// can review or mutate the installation. Finish rechecks before admission.
+	binding, err := m.retainedBinding()
+	if errors.Is(err, os.ErrNotExist) {
+		// Fresh and legacy installations have no retained decision yet.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return m.verifyGeneration(binding)
 }

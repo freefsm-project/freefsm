@@ -52,6 +52,34 @@ func knownMigrationGaps(frontier string, gaps []string) bool {
 // deliberately not candidate manifests. Names, including same-number peers,
 // identify migrations; applied names need not be a prefix of the current set.
 func (db *DB) CheckMigrationSource(ctx context.Context) error {
+	_, err := db.InspectMigrationSource(ctx)
+	return err
+}
+
+// MigrationSource describes the installed state used for startup's upload check.
+type MigrationSource struct {
+	Pending        bool
+	HasFiles       bool
+	HasInvoiceLogo bool
+}
+
+// NeedsFileCheck avoids a second upload scan on ordinary restarts and before
+// migration 025 introduced Files.
+func (s MigrationSource) NeedsFileCheck() bool {
+	return s.Pending && s.HasFiles
+}
+
+// InspectMigrationSource performs CheckMigrationSource and returns the facts
+// from that same validated ledger snapshot, including any missing peers.
+func (db *DB) InspectMigrationSource(ctx context.Context) (MigrationSource, error) {
+	var source MigrationSource
+	if err := db.checkMigrationSource(ctx, &source); err != nil {
+		return MigrationSource{}, err
+	}
+	return source, nil
+}
+
+func (db *DB) checkMigrationSource(ctx context.Context, source *MigrationSource) error {
 	files, err := fs.Glob(MigrationFS(), "*.up.sql")
 	if err != nil || len(files) == 0 {
 		return errors.New("cannot read candidate migration inventory")
@@ -74,7 +102,9 @@ func (db *DB) CheckMigrationSource(ctx context.Context) error {
 	if !schemaWritable {
 		return errors.New("migration requires CREATE privilege on the application schema")
 	}
-	pending, needsWorkflow := true, true
+	source.Pending = true
+	needsWorkflow := true
+	needsSettlement := true
 	if hasLedger {
 		// Tagged installers use a text primary key. An equivalent unique,
 		// non-null name is sufficient; index/constraint names are immaterial.
@@ -101,12 +131,18 @@ func (db *DB) CheckMigrationSource(ctx context.Context) error {
 			EXISTS(SELECT FROM schema_migrations),
 			EXISTS(SELECT FROM schema_migrations WHERE name='001_users'),
 			EXISTS(SELECT FROM unnest($1::text[]) n WHERE NOT EXISTS(SELECT FROM schema_migrations WHERE name=n)),
+			EXISTS(SELECT FROM schema_migrations WHERE name='025_files'),
+			EXISTS(SELECT FROM schema_migrations WHERE name='028_invoice_settings')
+				OR EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('company_settings')
+					AND attname='invoice_logo_path' AND NOT attisdropped),
+			NOT EXISTS(SELECT FROM schema_migrations WHERE name='042_normalized_invoice_settlement'),
 			NOT EXISTS(SELECT FROM schema_migrations WHERE name='044_category_status_workflows'),
 			EXISTS(SELECT FROM schema_migrations WHERE name='003_locations')
 				AND NOT EXISTS(SELECT FROM schema_migrations WHERE name='058_customer_masters'),
 			EXISTS(SELECT FROM schema_migrations WHERE name='004_items')
 				AND NOT EXISTS(SELECT FROM schema_migrations WHERE name='058_item_facets')`, files).
-			Scan(&unknown, &initialized, &usersApplied, &pending, &needsWorkflow, &legacyLocations, &legacyItems)
+			Scan(&unknown, &initialized, &usersApplied, &source.Pending, &source.HasFiles,
+				&source.HasInvoiceLogo, &needsSettlement, &needsWorkflow, &legacyLocations, &legacyItems)
 		if err != nil {
 			return errors.New("cannot read installed migration ledger; check schema and role privileges")
 		}
@@ -142,12 +178,21 @@ func (db *DB) CheckMigrationSource(ctx context.Context) error {
 		if err := checkMigrationMarkers(ctx, tx, gaps); err != nil {
 			return err
 		}
+		if err := checkInstalledAuthorizationGrants(ctx, tx); err != nil {
+			return err
+		}
 		if !needsWorkflow {
 			if err := checkInstalledVoidSettlement(ctx, tx); err != nil {
 				return err
 			}
 		}
 		if err := checkCommentOwnership(ctx, tx); err != nil {
+			return err
+		}
+		if err := checkFileOwnership(ctx, tx); err != nil {
+			return err
+		}
+		if err := checkLegacyTimeEntries(ctx, tx); err != nil {
 			return err
 		}
 		// These columns already exist at 003. Reject the ambiguous designation
@@ -168,6 +213,11 @@ func (db *DB) CheckMigrationSource(ctx context.Context) error {
 			if err := checkLegacyItemFacets(ctx, tx); err != nil {
 				return err
 			}
+		}
+	}
+	if needsSettlement {
+		if err := checkSettlementStaging(ctx, tx); err != nil {
+			return err
 		}
 	}
 	if !hasUsers {
@@ -191,7 +241,7 @@ func (db *DB) CheckMigrationSource(ctx context.Context) error {
 	} else if !hasLedger {
 		return errors.New("unsupported application schema: users table exists without a migration ledger")
 	}
-	if !pending {
+	if !source.Pending {
 		return nil
 	}
 	if hasLedger {
@@ -201,6 +251,45 @@ func (db *DB) CheckMigrationSource(ctx context.Context) error {
 		}
 		if !canRecord {
 			return errors.New("pending migrations require INSERT privilege on the migration ledger")
+		}
+		// Locked workflow review compares 013 with the workflow's creation
+		// instant; 072 classifies sessions against 052. Check metadata only:
+		// never run an installed default or reconstruct a historical instant.
+		var readableTime, insertableTime bool
+		err = tx.QueryRow(ctx, `WITH checkpoint_time AS (
+			SELECT a.attnotnull, a.atttypid, a.atttypmod, a.attgenerated,
+				a.atthasdef, d.oid AS default_oid, pg_get_expr(d.adbin,d.adrelid) AS default_expr,
+				has_column_privilege(a.attrelid,a.attnum,'SELECT') AS readable
+			FROM pg_attribute a LEFT JOIN pg_attrdef d
+				ON d.adrelid=a.attrelid AND d.adnum=a.attnum
+			WHERE a.attrelid='schema_migrations'::regclass
+				AND a.attname='applied_at' AND NOT a.attisdropped
+		)
+		SELECT (NOT $1::boolean AND EXISTS(SELECT FROM schema_migrations WHERE name='072_session_lifecycle'))
+			OR EXISTS(SELECT FROM checkpoint_time WHERE readable AND attnotnull
+				AND atttypid='timestamptz'::regtype AND atttypmod IN (-1,6) AND attgenerated=''
+				-- pg_get_expr quotes identifiers on request and qualifies hidden built-ins.
+				AND default_expr IN ('CURRENT_TIMESTAMP', 'CURRENT_TIMESTAMP(6)',
+					'now()', '"now"()', 'pg_catalog.now()', '"pg_catalog"."now"()',
+					'transaction_timestamp()', '"transaction_timestamp"()',
+					'pg_catalog.transaction_timestamp()', '"pg_catalog"."transaction_timestamp"()')
+				-- Pinned built-ins can lack dependency rows. An application function
+				-- with the same visible spelling has a recorded dependency.
+				AND NOT EXISTS(SELECT FROM pg_depend dep
+					WHERE dep.classid='pg_attrdef'::regclass AND dep.objid=default_oid
+						AND dep.refclassid='pg_proc'::regclass
+						AND dep.refobjid NOT IN ('pg_catalog.now()'::regprocedure,
+							'pg_catalog.transaction_timestamp()'::regprocedure))),
+			NOT EXISTS(SELECT FROM checkpoint_time WHERE attnotnull AND NOT atthasdef)`, needsWorkflow).
+			Scan(&readableTime, &insertableTime)
+		if err != nil {
+			return errors.New("cannot inspect migration ledger applied_at; check schema and role privileges")
+		}
+		if !readableTime {
+			return errors.New("unsupported migration ledger: pending workflow or session migration requires readable applied_at timestamptz NOT NULL DEFAULT now()")
+		}
+		if !insertableTime {
+			return errors.New("unsupported migration ledger: pending checkpoint inserts require a default for NOT NULL applied_at")
 		}
 		var migration, routine string
 		err = tx.QueryRow(ctx, migrationRoutines).Scan(&migration, &routine)
@@ -214,20 +303,37 @@ func (db *DB) CheckMigrationSource(ctx context.Context) error {
 	// DDL needs effective ownership, not merely table write grants. The
 	// documented installation schema is application-only; extension members
 	// are managed separately and are not altered by FreeFSM migrations.
-	var ownsRelations, canCreateTemp bool
-	err = tx.QueryRow(ctx, `SELECT NOT EXISTS (
-		SELECT FROM pg_class c WHERE c.relnamespace=current_schema()::regnamespace
-		AND c.relkind IN ('r','p','S') AND NOT pg_has_role(c.relowner,'USAGE')
+	var privileges migrationPrivileges
+	err = tx.QueryRow(ctx, `SELECT
+		coalesce(bool_and(pg_has_role(c.relowner,'USAGE')),true),
+		coalesce(bool_or(row_security_active(c.oid)) FILTER (WHERE c.relkind IN ('r','p')),false),
+		has_database_privilege(current_database(),'TEMP')
+		FROM pg_class c WHERE c.relnamespace=current_schema()::regnamespace
+		AND c.relkind IN ('r','p','S')
 		AND NOT EXISTS(SELECT FROM pg_depend d WHERE d.classid='pg_class'::regclass
-			AND d.objid=c.oid AND d.deptype='e')
-	),has_database_privilege(current_database(),'TEMP')`).Scan(&ownsRelations, &canCreateTemp)
+			AND d.objid=c.oid AND d.deptype='e')`).Scan(&privileges.ownsRelations, &privileges.filtered, &privileges.canCreateTemp)
 	if err != nil {
 		return err
 	}
-	if !ownsRelations {
+	return privileges.check(needsWorkflow)
+}
+
+type migrationPrivileges struct {
+	ownsRelations bool
+	filtered      bool
+	canCreateTemp bool
+}
+
+func (p migrationPrivileges) check(needsWorkflow bool) error {
+	if !p.ownsRelations {
 		return errors.New("pending migrations require ownership of application tables and sequences; check the configured database role")
 	}
-	if needsWorkflow && !canCreateTemp {
+	// FORCE ROW LEVEL SECURITY can hide source rows even from the owner.
+	// A backfill must never checkpoint a partial inventory as complete.
+	if p.filtered {
+		return errors.New("pending migrations require unfiltered access to application tables; check row security and role privileges")
+	}
+	if needsWorkflow && !p.canCreateTemp {
 		return errors.New("workflow migration requires TEMP privilege on the application database")
 	}
 	return nil
@@ -244,6 +350,12 @@ func checkMigrationMarkers(ctx context.Context, tx pgx.Tx, gaps []string) error 
 			('012_smtp_settings','company_settings','smtp_user','text',true),
 			('012_smtp_settings','company_settings','smtp_password','text',true),
 			('012_smtp_settings','company_settings','smtp_from','text',true),
+			('025_files','files','file_size','bigint',true),
+			('025_files','files','file_path','text',true),
+			('058_file_publication','files','sha256','text',false),
+			('058_file_publication','files','revision','bigint',true),
+			('058_file_publication','files','removed_at','timestamptz',false),
+			('058_file_publication','files','removed_by','bigint',false),
 			('126_list_state','list_states','company_id','bigint',true),
 			('126_list_state','list_states','user_id','bigint',true),
 			('126_list_state','list_states','list_key','text',true),
@@ -327,7 +439,7 @@ func checkMigrationMarkers(ctx context.Context, tx pgx.Tx, gaps []string) error 
 	)
 	SELECT migration,marker FROM markers LEFT JOIN schema_migrations ON name=migration
 	WHERE present IS NULL OR (name IS NOT NULL AND NOT present) OR (migration=ANY($1::text[]) AND present)
-		OR (name IS NULL AND migration IN ('012_smtp_settings','126_online_execution_fence','127_restore_email_policy','128_operation_recovery_epoch') AND present)
+		OR (name IS NULL AND migration IN ('012_smtp_settings','058_file_publication','126_online_execution_fence','127_restore_email_policy','128_operation_recovery_epoch') AND present)
 	-- Report a missing routine before a malformed default that depends on it.
 	ORDER BY migration,present NULLS LAST,marker LIMIT 1`, gaps).Scan(&migration, &marker)
 	if errors.Is(err, pgx.ErrNoRows) {

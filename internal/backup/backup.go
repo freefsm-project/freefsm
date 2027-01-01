@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -691,10 +692,6 @@ func (m *Manager) startBackupFor(actor ActivityActor, source, password, action s
 func (m *Manager) capture(ctx context.Context, dir, source string) (manifest, error) {
 	man := manifest{Format: 1, Source: source, BuildKind: m.cfg.BuildKind, Version: m.cfg.Version, Commit: m.cfg.Commit, Captured: time.Now().UTC()}
 	var e error
-	man.Paths, e = m.mappings(ctx)
-	if e != nil {
-		return man, e
-	}
 	if e = m.dump(ctx, dir); e != nil {
 		return man, e
 	}
@@ -716,10 +713,19 @@ func (m *Manager) capture(ctx context.Context, dir, source string) (manifest, er
 	if e != nil {
 		return man, e
 	}
+	var uploads []payload
 	for _, v := range items {
-		if v.Name == "database.dump" || len(v.Name) > 8 && v.Name[:8] == "uploads/" {
+		if v.Name == "database.dump" {
 			man.Payloads = append(man.Payloads, v)
+		} else if rel, ok := strings.CutPrefix(v.Name, "uploads/"); ok {
+			man.Payloads = append(man.Payloads, v)
+			v.Name = rel
+			uploads = append(uploads, v)
 		}
+	}
+	man.Paths, e = m.mappings(ctx, uploads)
+	if e != nil {
+		return man, e
 	}
 	return man, syncDir(dir)
 }
@@ -1060,9 +1066,6 @@ func (m *Manager) restore(ctx context.Context, j *job, state journal) error {
 		if e = m.replaceFiles(ctx, filepath.Join(j.dir, "uploads")); e != nil {
 			return e
 		}
-		if e = j.verifyFilesAt(ctx, m.cfg.UploadDir); e != nil {
-			return e
-		}
 		m.phase(j, "protecting-instance")
 		if e = m.verifyRestoredCredentials(ctx, j); e != nil {
 			return e
@@ -1079,6 +1082,18 @@ func (m *Manager) restore(ctx context.Context, j *job, state journal) error {
 			return e
 		}
 		m.cfg.ResetConnections()
+		// Hash the installed bytes after protection and rebase. Check that
+		// same inventory against both the reviewed archive and the rebased
+		// rows while the durable replacing decision still permits rollback.
+		files, e := j.verifiedFilesAt(ctx, m.cfg.UploadDir)
+		if e != nil {
+			return e
+		}
+		// Restored grants are COPY data. Matching schema alone cannot prove
+		// that the protected Administrator still has every required grant.
+		if e = m.verifyInstalledData(ctx, files); e != nil {
+			return e
+		}
 		m.phase(j, "committing")
 		state.Phase = "committed"
 		if state.Outcome != nil {

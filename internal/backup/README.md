@@ -72,7 +72,21 @@ startup leaves maintenance and recovery evidence intact for another attempt.
    readers reject that unknown field rather than silently misinterpret it.
    `RecoveryOnly` retains recovery for invalid build metadata, without transfers.
    Construction validates upload-root ancestors before creating uploads.
-2. Call `Recover` **before migrations, normal admissions, or workers**. A failure
+2. Call `BeginStartup` **before migrations, normal admissions, or workers** and
+   defer `Close`. Hold exclusive startup through recovery, source checks,
+   migration and `Finish`. After journal recovery, `BeginStartup` checks any
+   retained decision against the durable generation before returning control
+   for Admin recovery, upgrade review or migration. A missing journal does
+   not waive this check. Fresh and legacy installations without a retained
+   decision can still initialize before `Finish` verifies the installed state.
+   Use `InspectMigrationSource` for the same validated
+   migration inventory as `CheckMigrationSource`. When `NeedsFileCheck` is true
+   (pending migrations and Files installed), call `CheckMigrationFiles` before
+   `Migrate`. This checks source bytes while the original data is still intact.
+   Pre-025 installations skip this scan; from 025 until invoice settings appear
+   at 028 only File references are required. A current installation skips the
+   extra scan. `Finish` always verifies the installed generation before admission.
+   PostgreSQL rejects mapping reads that row security would filter. A failure
    blocks startup and leaves maintenance and recovery evidence intact. Keep the
    DSN and upload-root configuration unchanged during incomplete recovery: the
    journal binds both, without storing the DSN itself.
@@ -98,6 +112,22 @@ startup leaves maintenance and recovery evidence intact for another attempt.
    asynchronously. Other work uses independent, six-hour job contexts. Set HTTP
    transfer limits/timeouts in deployment composition and close download readers.
    `Shutdown` stops accepting jobs and waits for running jobs/input staging.
+
+### Protected Administrator grants
+
+While maintenance is exclusive, restore checks the installed `public` schema
+after file rebasing and session protection, before writing `committed`. A
+matching schema and authenticated archive can still contain incomplete grant
+rows. Failure while `replacing` selects rollback. Recovery verifies the selected
+generation before journal cleanup, and admission verifies it again before
+reopening access. A failed check on a committed generation keeps access closed.
+
+The check shares migration 055's startup validation of the protected Role,
+its broadest grants, the permission trigger and its unique index. An installed
+055 function requires its ledger checkpoint even if the archive omitted it.
+Older layouts without the ledger or 055 and without that function skip the
+check. The engine never creates or adjusts grants. On refusal, preserve the
+recovery evidence and review the installed schema, ledger and grant records.
 
 ## Archive and database trust boundary
 
@@ -130,10 +160,13 @@ omitted. PostgreSQL application errors, including server-side capacity failures,
 remain rollback-protected; validation is not a promise that applying data cannot
 fail.
 
-The manifest maps each live `files.file_path` and
+The manifest maps each `files.file_path` (including removed Files) and nonempty
 `company_settings.invoice_logo_path` value to a validated upload-root-relative
 payload. Validation checks every such reference in COPY data. Successful restore
 uses a temporary mapping table and targeted updates to rebase those two columns.
+Capture, restore after rebasing (before the durable commit), and admission release
+compare each File's recorded size and SHA-256 with the upload inventory. A NULL
+or absent digest remains unknown; any recorded size still has to match.
 Historical snapshots and delivery evidence are not rewritten. All restored
 sessions receive past `expires_at` and current `revoked_at`; persistent email
 disablement precedes the durable success decision.

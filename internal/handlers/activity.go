@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/freefsm-project/freefsm/internal/authorization"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -17,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/freefsm-project/freefsm/internal/authorization"
 	"github.com/freefsm-project/freefsm/internal/conversion"
 	"github.com/freefsm-project/freefsm/internal/middleware"
 	"github.com/freefsm-project/freefsm/internal/objectref"
@@ -82,15 +82,31 @@ func (h *ActivityHandler) ListForObject(objectType objectref.Type) http.HandlerF
 			http.NotFound(w, r)
 			return
 		}
-		// Keep the route-level object's policy check even when conversion history broadens the query scope.
-		if h.policySvc == nil || !h.policySvc.CanAccessObject(r.Context(), u.ID, u.Role, ref, policyRead) {
-			http.Error(w, "Forbidden", http.StatusForbidden)
-			return
+		// User history has its own sealed read below. Items use the same
+		// company, View and archived checks as an exact Activity index filter.
+		switch objectType {
+		case objectref.TypeUser:
+			w.Header().Set("Cache-Control", "no-store")
+			if !u.ProtectedAdministrator {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
+		case objectref.TypeItem:
+			if err := checkActivityTarget(r.Context(), ref); err != nil {
+				authorizationError(w, r, err)
+				return
+			}
+		default:
+			// Check the route object before broadening to conversion history.
+			if h.policySvc == nil || !h.policySvc.CanAccessObject(r.Context(), u.ID, u.Role, ref, policyRead) {
+				http.Error(w, "Forbidden", http.StatusForbidden)
+				return
+			}
 		}
 
 		var scope services.ActivityScope = services.ObjectActivityScope{Refs: []objectref.Ref{ref}}
 		conversionMode := objectType == objectref.TypeEstimate || objectType == objectref.TypeInvoice
-		if req, current := authorization.FromContext(r.Context()); current {
+		if req, current := authorization.FromContext(r.Context()); current && objectType != objectref.TypeUser {
 			p, err := req.Service.Principal(r.Context(), req.Actor)
 			if err != nil {
 				authorizationError(w, r, err)
@@ -120,8 +136,18 @@ func (h *ActivityHandler) ListForObject(objectType objectref.Type) http.HandlerF
 			}
 		}
 
-		page, rows, err := h.listAndResolve(r.Context(), u, scope, objectActivityLimit, nil, "")
+		var page services.ActivityPage
+		var rows []templates.ActivityEntry
+		if objectType == objectref.TypeUser {
+			page, rows, err = h.administrativeHistory(r.Context(), u, services.FilteredActivityScope{Scope: scope}, nil, "")
+		} else {
+			page, rows, err = h.listAndResolve(r.Context(), u, scope, objectActivityLimit, nil, "")
+		}
 		if err != nil {
+			if errors.Is(err, authorization.ErrForbidden) || errors.Is(err, authorization.ErrNotFound) {
+				authorizationError(w, r, err)
+				return
+			}
 			http.Error(w, "Activity could not be loaded. Refresh this page to retry.", http.StatusServiceUnavailable)
 			return
 		}
@@ -129,7 +155,6 @@ func (h *ActivityHandler) ListForObject(objectType objectref.Type) http.HandlerF
 		if conversionMode {
 			filters.Set("conversion", "1")
 		}
-		_, currentRead := authorization.NavigationPrincipal(r.Context())
 		if objectType == objectref.TypeJob {
 			render(w, r, templates.JobNotesActivityLink(objectID))
 		}
@@ -138,7 +163,7 @@ func (h *ActivityHandler) ListForObject(objectType objectref.Type) http.HandlerF
 			DOMID:      fmt.Sprintf("activity-%s-%d", ref.Type, ref.ID),
 			Entries:    rows,
 			HasMore:    page.HasOlder,
-			ViewAllURL: viewAllActivityURL(page.HasOlder, filters, currentRead || u.ProtectedAdministrator || u.Role == "admin" || u.Role == "dispatcher"),
+			ViewAllURL: viewAllActivityURL(page.HasOlder, filters, u.ProtectedAdministrator),
 		}))
 	}
 }
@@ -179,7 +204,7 @@ func (h *ActivityHandler) ListByType(objectType objectref.Type) http.HandlerFunc
 			return
 		}
 		filters := url.Values{"type": {string(objectType)}}
-		templates.ActivityRecentList(templates.ActivityPageData{Entries: rows, HasMore: page.HasOlder, ViewAllURL: viewAllActivityURL(page.HasOlder, filters, true)}).Render(r.Context(), w)
+		templates.ActivityRecentList(templates.ActivityPageData{Entries: rows, HasMore: page.HasOlder, ViewAllURL: viewAllActivityURL(page.HasOlder, filters, u.ProtectedAdministrator)}).Render(r.Context(), w)
 	}
 }
 
@@ -198,7 +223,7 @@ func (h *ActivityHandler) ListForAssetSettings(w http.ResponseWriter, r *http.Re
 		return
 	}
 	filters := url.Values{"type": {string(types[0]), string(types[1])}}
-	templates.ActivityRecentList(templates.ActivityPageData{Entries: rows, HasMore: page.HasOlder, ViewAllURL: viewAllActivityURL(page.HasOlder, filters, true)}).Render(r.Context(), w)
+	templates.ActivityRecentList(templates.ActivityPageData{Entries: rows, HasMore: page.HasOlder, ViewAllURL: viewAllActivityURL(page.HasOlder, filters, u.ProtectedAdministrator)}).Render(r.Context(), w)
 }
 
 func (h *ActivityHandler) ListSchedule(w http.ResponseWriter, r *http.Request) {
@@ -224,7 +249,7 @@ func (h *ActivityHandler) ListSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 	viewAll := ""
 	if _, current := authorization.NavigationPrincipal(r.Context()); current || u.ProtectedAdministrator || u.Role == "admin" || u.Role == "dispatcher" {
-		viewAll = viewAllActivityURL(page.HasOlder, filters, true)
+		viewAll = viewAllActivityURL(page.HasOlder, filters, u.ProtectedAdministrator)
 	}
 	templates.ActivityRecentList(templates.ActivityPageData{Entries: rows, HasMore: page.HasOlder, ViewAllURL: viewAll}).Render(r.Context(), w)
 }
@@ -272,38 +297,11 @@ func (h *ActivityHandler) ListAll(w http.ResponseWriter, r *http.Request) {
 	var page services.ActivityPage
 	var rows []templates.ActivityEntry
 	if administrative {
-		auth, ok := authorization.FromContext(r.Context())
-		if !ok {
-			http.Error(w, "Forbidden", http.StatusForbidden)
+		page, rows, err = h.administrativeHistory(r.Context(), u, parsed.scope.(services.FilteredActivityScope), parsed.cursor, parsed.direction)
+		if errors.Is(err, authorization.ErrForbidden) || errors.Is(err, authorization.ErrNotFound) {
+			authorizationError(w, r, err)
 			return
 		}
-		filtered := parsed.scope.(services.FilteredActivityScope)
-		filtered.Operational = false
-		err = auth.Service.WithinPermission(r.Context(), auth.Actor, "audit.view", authorization.Sealed, func(tx pgx.Tx, p authorization.Principal) error {
-			// Resolve live links with the sealed reader's current grants. Applying
-			// navigation filters to the whole history would drop retained events
-			// whose targets no longer exist. Only an explicitly authorized
-			// conversion query can also bind its exact provenance root.
-			targetCtx := authorization.WithNavigationReads(r.Context(), p)
-			listCtx := r.Context()
-			if _, lineage := filtered.Scope.(services.ConversionActivityScope); lineage {
-				listCtx = targetCtx
-			}
-			var err error
-			page, err = h.svc.List(listCtx, services.ActivityListRequest{
-				CompanyID: p.CompanyID,
-				Scope:     filtered,
-				Page:      services.ActivityPageRequest{Limit: objectActivityLimit, Cursor: parsed.cursor, Direction: parsed.direction},
-			})
-			if err != nil {
-				return err
-			}
-			rows, err = h.resolveRows(targetCtx, u, page.Entries)
-			if err != nil {
-				return err
-			}
-			return protectedaudit.RecordProduct(r.Context(), tx, protectedaudit.ProductAction{ActorID: p.UserID, RoleID: p.RoleID, Action: "audit.view", Scope: string(authorization.Sealed), TargetType: "company", TargetID: p.CompanyID, Channel: "web", Detail: map[string]string{"surface": "administrative-history"}})
-		})
 	} else {
 		page, rows, err = h.listAndResolve(r.Context(), u, parsed.scope, objectActivityLimit, parsed.cursor, parsed.direction)
 	}
@@ -384,13 +382,10 @@ func (h *ActivityHandler) parseIndexRequest(ctx context.Context, values url.Valu
 	if hasObjectType {
 		id, parseErr := strconv.ParseInt(objectIDValue, 10, 64)
 		ref, refErr := objectref.Parse(objectTypeValue, id)
-		if auth, ok := authorization.FromContext(ctx); ok && authorization.ValidActivityType(objectTypeValue) && parseErr == nil && id > 0 {
+		if _, ok := authorization.FromContext(ctx); ok && authorization.ValidActivityType(objectTypeValue) && parseErr == nil && id > 0 {
 			ref = objectref.New(objectref.Type(objectTypeValue), id)
 			refErr = nil
-			if err := auth.Service.WithinActor(ctx, auth.Actor, func(tx pgx.Tx, p authorization.Principal) error {
-				_, _, _, _, err := authorization.ActivityTarget(ctx, tx, p, objectTypeValue, id)
-				return err
-			}); err != nil {
+			if err := checkActivityTarget(ctx, ref); err != nil {
 				if !errors.Is(err, authorization.ErrNotFound) && !errors.Is(err, authorization.ErrForbidden) {
 					return out, fmt.Errorf("%w: %w", authorization.ErrUnavailable, err)
 				}
@@ -495,6 +490,72 @@ func (h *ActivityHandler) parseIndexRequest(ctx context.Context, values url.Valu
 		out.direction = direction
 	}
 	return out, nil
+}
+
+func checkActivityTarget(ctx context.Context, ref objectref.Ref) error {
+	auth, ok := authorization.FromContext(ctx)
+	if !ok || auth.Service == nil {
+		return authorization.ErrForbidden
+	}
+	return auth.Service.WithinActor(ctx, auth.Actor, func(tx pgx.Tx, p authorization.Principal) error {
+		_, _, _, _, err := authorization.ActivityTarget(ctx, tx, p, string(ref.Type), ref.ID)
+		return err
+	})
+}
+
+func (h *ActivityHandler) administrativeHistory(ctx context.Context, u *middleware.UserInfo, filtered services.FilteredActivityScope, cursor *services.ActivityCursor, direction services.ActivityDirection) (services.ActivityPage, []templates.ActivityEntry, error) {
+	auth, ok := authorization.FromContext(ctx)
+	if !ok || auth.Service == nil || !u.ProtectedAdministrator {
+		return services.ActivityPage{}, nil, authorization.ErrForbidden
+	}
+	var page services.ActivityPage
+	var rows []templates.ActivityEntry
+	filtered.Operational = false
+	err := auth.Service.WithinPermission(ctx, auth.Actor, "audit.view", authorization.Sealed, func(tx pgx.Tx, p authorization.Principal) error {
+		if !p.Protected || p.CompanyID != u.CompanyID || p.UserID != u.ID {
+			return authorization.ErrForbidden
+		}
+		// Exact User reads require a current account in this company, including
+		// disabled accounts. General history still retains events for gone targets.
+		if objects, ok := filtered.Scope.(services.ObjectActivityScope); ok {
+			for _, ref := range objects.Refs {
+				if ref.Type != objectref.TypeUser {
+					continue
+				}
+				var exists bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE company_id=$1 AND id=$2)`, p.CompanyID, ref.ID).Scan(&exists); err != nil {
+					return err
+				}
+				if !exists {
+					return authorization.ErrNotFound
+				}
+			}
+		}
+		// Resolve live links with current grants. Only authorized conversion
+		// queries also bind navigation to the list's exact provenance root.
+		targetCtx := authorization.WithNavigationReads(ctx, p)
+		listCtx := ctx
+		if _, lineage := filtered.Scope.(services.ConversionActivityScope); lineage {
+			listCtx = targetCtx
+		}
+		var err error
+		page, err = h.svc.List(listCtx, services.ActivityListRequest{
+			CompanyID: p.CompanyID, Scope: filtered,
+			Page: services.ActivityPageRequest{Limit: objectActivityLimit, Cursor: cursor, Direction: direction},
+		})
+		if err != nil {
+			return err
+		}
+		rows, err = h.resolveRows(targetCtx, u, page.Entries)
+		if err != nil {
+			return err
+		}
+		return protectedaudit.RecordProduct(ctx, tx, protectedaudit.ProductAction{ActorID: p.UserID, RoleID: p.RoleID, Action: "audit.view", Scope: string(authorization.Sealed), TargetType: "company", TargetID: p.CompanyID, Channel: "web", Detail: map[string]string{"surface": "administrative-history"}})
+	})
+	if err != nil {
+		return services.ActivityPage{}, nil, err
+	}
+	return page, rows, nil
 }
 
 func (h *ActivityHandler) listAndResolve(ctx context.Context, u *middleware.UserInfo, scope services.ActivityScope, limit int, cursor *services.ActivityCursor, direction services.ActivityDirection) (services.ActivityPage, []templates.ActivityEntry, error) {
@@ -642,12 +703,19 @@ func activityScopeFingerprint(filters url.Values) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+func administrativeActivityFilters(filters url.Values) bool {
+	for _, typ := range filters["type"] {
+		if objectref.Type(typ).AdminOnly() {
+			return true
+		}
+	}
+	return objectref.Type(filters.Get("object_type")).AdminOnly()
+}
+
 func activityURL(filters url.Values) string {
 	path := "/activity"
-	for _, typ := range filters["type"] {
-		if objectref.Type(typ).AdminOnly() && typ != "item" {
-			path = "/settings/activity/history"
-		}
+	if administrativeActivityFilters(filters) {
+		path = "/settings/activity/history"
 	}
 	if encoded := filters.Encode(); encoded != "" {
 		return path + "?" + encoded
@@ -655,8 +723,8 @@ func activityURL(filters url.Values) string {
 	return path
 }
 
-func viewAllActivityURL(hasOlder bool, filters url.Values, allowed bool) string {
-	if !hasOlder || !allowed {
+func viewAllActivityURL(hasOlder bool, filters url.Values, protectedAdministrator bool) string {
+	if !hasOlder || (!protectedAdministrator && administrativeActivityFilters(filters)) {
 		return ""
 	}
 	return activityURL(filters)

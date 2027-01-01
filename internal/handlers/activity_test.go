@@ -356,6 +356,58 @@ func TestObjectActivityPolicyDenialHappensBeforeList(t *testing.T) {
 	}
 }
 
+func TestActivityWidgetsRequireBoundAuthorityForItemsAndUsers(t *testing.T) {
+	for _, typ := range []objectref.Type{objectref.TypeItem, objectref.TypeUser} {
+		t.Run(string(typ), func(t *testing.T) {
+			lister := &activityListFake{}
+			h := NewActivityHandler(lister, &activityResolverFake{}, activityPolicyFake{allow: true}, nil)
+			w := httptest.NewRecorder()
+			h.ListForObject(typ)(w, requestForActivityObject("/ignored", "admin", 7))
+			if w.Code != http.StatusForbidden || len(lister.requests) != 0 {
+				t.Fatalf("unbound %s: status=%d reads=%d", typ, w.Code, len(lister.requests))
+			}
+		})
+	}
+}
+
+func TestActivityWidgetDestinations(t *testing.T) {
+	for _, tc := range []struct {
+		query, path string
+		sealed      bool
+	}{
+		{"object_id=7&object_type=user", "/settings/activity/history", true},
+		{"type=user", "/settings/activity/history", true},
+		{"type=tag", "/settings/activity/history", true},
+		{"type=asset_type&type=asset_status", "/settings/activity/history", true},
+		{"object_id=7&object_type=item", "/activity", false},
+		{"type=item", "/activity", false},
+		{"conversion=1&object_id=7&object_type=invoice", "/activity", false},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			filters, err := url.ParseQuery(tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := tc.path + "?" + tc.query
+			if got := activityURL(filters); got != want {
+				t.Fatalf("refresh=%q want %q", got, want)
+			}
+			if got := viewAllActivityURL(true, filters, true); got != want {
+				t.Fatalf("administrator link=%q want %q", got, want)
+			}
+			if got := viewAllActivityURL(false, filters, true); got != "" {
+				t.Fatalf("unexpected link on last page: %q", got)
+			}
+			if tc.sealed {
+				want = ""
+			}
+			if got := viewAllActivityURL(true, filters, false); got != want {
+				t.Fatalf("viewer link=%q want %q", got, want)
+			}
+		})
+	}
+}
+
 func requestWithActivityUser(target, role string) *http.Request {
 	request := httptest.NewRequest(http.MethodGet, target, nil)
 	user := &middleware.UserInfo{ID: 1, CompanyID: 2, Role: role, ProtectedAdministrator: role == "admin", AuthorizationLoaded: true}

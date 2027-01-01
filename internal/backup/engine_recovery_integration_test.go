@@ -292,8 +292,15 @@ func TestEngineRecoveryMissingJournalCannotAdmitReplacedGeneration(t *testing.T)
 	if err := os.Remove(dst.journalPath()); err != nil {
 		t.Fatal(err)
 	}
-	if err := dst.Recover(context.Background()); err == nil {
-		t.Fatal("missing journal bootstrapped a partially replaced generation")
+	// A failure at Finish would still let the caller run migrations, upgrade
+	// review or Admin recovery against the partially replaced generation.
+	startup, err := dst.BeginStartup(t.Context())
+	if startup != nil {
+		startup.Close()
+		t.Fatal("missing journal allowed startup on a partially replaced generation")
+	}
+	if !errors.Is(err, ErrRecoveryRequired) {
+		t.Fatalf("expected retained generation mismatch, got %v", err)
 	}
 	_, release, err := dst.cfg.Control.Enter(context.Background())
 	if release != nil {

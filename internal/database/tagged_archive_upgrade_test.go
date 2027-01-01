@@ -23,7 +23,8 @@ func taggedConversionSource(t *testing.T) *DB {
 	ctx := context.Background()
 	db := workflowUpgradeFixture(t, "000_")
 	const v070 = "4d0a97ee316753214410502e98f88613edbf7adc"
-	if err := db.Migrate(ctx, exactHistorySQL(t, v070)); err != nil {
+	source := testutil.HistoricalSettlementSource{MapFS: exactHistorySQL(t, v070)}
+	if err := source.Install(ctx, db.Pool, db.Migrate); err != nil {
 		t.Fatal(err)
 	}
 	exec := func(sql string, args ...any) {

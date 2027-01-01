@@ -4,6 +4,116 @@
 
 See the [proposed serial qualification plan for #109 with #111 preservation gates](v1-cutover/qualification.md). Qualification remains paused.
 
+## Working tree — 2026-12-30
+
+**`facef3fb` plus working changes:** The local rerun used Go’s default
+concurrency and memory settings. `make lint`, `go build -o /dev/null ./cmd/freefsm`
+and `CGO_ENABLED=0 go build ./...` passed. With the race detector enabled,
+**71 selected top-level tests passed; 0 skipped**. Coverage included
+[legacy data preservation](v1-cutover/fixtures.md),
+[dispatch approval](v1-integration-dispatch-review.md), upgrade preflight,
+authorization, credential privacy and shutdown of HTTP and worker admission.
+Additional checks covered bearer sessions, session inventory, activity access
+and pagination, job and clock permissions, settlement fingerprints, asset
+review, file paths, backup activity metadata and actor resolution, backup
+shutdown and migration locks.
+
+These nonhistorical checks used no live database. Live restore grant validation
+and SQL-backed checks remain unexecuted. `make test`, historical upgrades,
+native targets, fault injection and qualification were not run.
+
+<details>
+<summary>Reproduce the local checks (Bash)</summary>
+
+```bash
+unset FREEFSM_TEST_DATABASE_URL GOFLAGS GOMAXPROCS GOMEMLIMIT
+export GOPROXY=off GOTOOLCHAIN=local
+make lint
+go build -o /dev/null ./cmd/freefsm
+CGO_ENABLED=0 go build ./...
+
+tests=(
+  TestLegacySubtasksPreservePositionsAndUnknownAttribution
+  TestLegacySubtasksRejectWholeAmbiguousSnapshot
+  TestReconcileFileReference
+  TestFileOwnershipInstalledSchema
+  TestDispatchApprovalPlanValidation
+  TestDispatchApprovalRejectsRepeatedDecisions
+  TestDispatchApprovalRequiresLosslessInstants
+  TestDispatchApprovalScheduleUsesAbsoluteInstants
+  TestDispatchApprovalPostgresOffsetLimits
+  TestUpgradePreflightMigrationPrivileges
+  TestUpgradePreflightSettingsIdentityAndNullability
+  TestUpgradePreflightSettingsRetainedKey
+  TestDecodeLegacyPaymentsPreservesEvidence
+  TestDecodeLegacyPaymentsRejectsAmbiguousFieldsAndTypes
+  TestShutdownDuringConnectionRefreshStopsHTTPDispatch
+  TestShutdownClosesAllHTTPAdmission
+  TestShutdownPreservesJoinedFailure
+  TestApplicationRequestLogsNeverExposeCredentialQueries
+  TestApplicationRequestLogsRedactDeliveryOpenToken
+  TestUpgradeReviewStrictInput
+  TestAPIAdmissionConfiguredCORS
+  TestAPIAdmissionFailuresUseTypedProtocolErrors
+  TestApplicationAdmissionPrecedesEveryDatabaseRoute
+  TestCredentialReviewInputPrivacy
+  TestShutdownStopsWorkerClaims
+  TestShutdownReleasesWorkerAdmission
+  TestMigrationFileCheckGate
+  TestMigrationFileErrorRedaction
+  TestSanitizedDiagnosticsRetainActionableCauses
+  TestAuthorizationPermissionBody
+  TestInstalledAuthorizationGrantDecisions
+  TestUnboundBearerCannotUseLegacyAdminLabelForAuthority
+  TestBearerAuthRevokesSessionWhenPasswordChangeIsRequired
+  TestPasswordLoginCannotCreateBearerSession
+  TestJobDetailRequiresCanonicalAuthorityEvenForLegacyOfficeRole
+  TestClocksNeverFallbackToLegacyService
+  TestClockOutNeverInfersActiveTarget
+  TestLegacyTimeEntryPreflight
+  TestSettlementFingerprintRejectsIncompleteStream
+  TestSettlementFingerprintPreservesMultiplicity
+  TestLoadAssetIdentityReview
+  TestLoadAssetAssociationReview
+  TestReconcileHistoricalAndRebasedPaths
+  TestBackupShutdownDuringRefreshRejectsBeforeAuth
+  TestUpgradeReviewRequiresStoppedService
+  TestMigrationCommandsRequireServiceLock
+  TestRunRejectsInvalidMaintenanceActionsBeforeConfig
+  TestLegacyTenantTablesMatchThrough041
+  TestActivityCursorRoundTripAndValidation
+  TestActivityCursorDirectionIsBoundIntoNavigationURL
+  TestActivityRowsUsesMetadataThenResolverThenFallback
+  TestEmbeddedTypeActivityIsBoundedResolvedOnceAndAlwaysFragment
+  TestEmbeddedActivityRejectsLegacyPage
+  TestDispatcherCannotFilterAdminOnlyActivity
+  TestLegacyPageOneRedirectsToCanonicalFilters
+  TestLegacyPageGreaterThanOneRedirectsToCanonicalFirstPageWithoutQuery
+  TestTechnicianScheduleUsesScheduleScopeAndHasNoViewAllLink
+  TestConversionObjectActivityUsesResolvedRootScopeAndBoundedListForBothDocuments
+  TestStandaloneInvoiceWidgetUsesBoundedObjectActivityAndNonConversionViewAll
+  TestInvoiceAndEstimateConversionErrorsRetainStatusMapping
+  TestExplicitStandaloneInvoiceConversionFilterReturnsNotFoundWithoutBroadening
+  TestDedicatedConversionScopeKeepsOriginalFilterFingerprint
+  TestObjectActivityPolicyDenialHappensBeforeList
+  TestActivityWidgetsRequireBoundAuthorityForItemsAndUsers
+  TestActivityWidgetDestinations
+  TestSessionInventoryPreflight
+  TestSessionInventoryCaptureVerifiesStoredEvidenceUnderLock
+  TestSessionInventoryRejectsChangedSourceAtCheckpoint
+  TestBackupActivityMetadataAllowlist
+  TestBackupActivityRejectsIncompleteFacts
+  TestBackupActivityResolverDoesNotResolveHistoricalActorIDs
+)
+selection=$(IFS='|'; echo "${tests[*]}")
+go test -race -count=1 -json \
+  ./internal/database ./internal/authorization ./internal/backup ./cmd/freefsm \
+  ./internal/handlers ./internal/api/v1 ./internal/services \
+  -run "^(${selection})$"
+```
+
+</details>
+
 ## Readiness follow-up
 
 **10 distinct focused roots passed without skips after fixture correction.**

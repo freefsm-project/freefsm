@@ -115,6 +115,39 @@ func TestShutdownClosesAllHTTPAdmission(t *testing.T) {
 	}
 }
 
+func TestShutdownDuringConnectionRefreshStopsHTTPDispatch(t *testing.T) {
+	for _, path := range []string{"/api/v1/pairings", "/settings"} {
+		t.Run(path, func(t *testing.T) {
+			control, err := instancecontrol.New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bootstrapRouteAdmission(t, control)
+			lifetime, stop := context.WithCancel(t.Context())
+			defer stop()
+			forbidden := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Error("request reached application after shutdown began")
+			})
+			handler := newApplicationHandler(forbidden, forbidden, instanceRoutes{
+				control:  control,
+				lifetime: lifetime,
+				refresh: func() error {
+					stop()
+					return nil
+				},
+			})
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequestWithContext(lifetime, http.MethodGet, path, nil))
+			if lifetime.Err() == nil {
+				t.Fatal("request did not reach connection refresh")
+			}
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "5" {
+				t.Fatalf("status=%d headers=%v", w.Code, w.Header())
+			}
+		})
+	}
+}
+
 func TestShutdownInterruptsStalledUpload(t *testing.T) {
 	lifetime, stop := context.WithCancel(t.Context())
 	defer stop()
@@ -234,18 +267,24 @@ func TestShutdownReleasesWorkerAdmission(t *testing.T) {
 	}
 	bootstrapRouteAdmission(t, control)
 	synctest.Test(t, func(t *testing.T) {
-		var stop context.CancelFunc
-		refresh := func() error {
-			stop() // Already admitted, before the first database claim.
-			return context.Canceled
-		}
-		for name, run := range shutdownWorkers(control, refresh) {
-			ctx, cancel := context.WithTimeout(t.Context(), shutdownBound)
-			stop = cancel
-			err := run(ctx)
-			cancel()
-			if !errors.Is(err, context.Canceled) {
-				t.Fatalf("%s: expected cancellation during refresh, got %v", name, err)
+		// Refresh has no context and can succeed after shutdown starts.
+		for _, refreshErr := range []error{context.Canceled, nil} {
+			var stop context.CancelFunc
+			calls := 0
+			refresh := func() error {
+				calls++
+				stop() // Already admitted, before the first database claim.
+				return refreshErr
+			}
+			for name, run := range shutdownWorkers(control, refresh) {
+				ctx, cancel := context.WithTimeout(t.Context(), shutdownBound)
+				stop = cancel
+				calls = 0
+				err := run(ctx)
+				cancel()
+				if calls != 1 || !errors.Is(err, context.Canceled) {
+					t.Fatalf("%s: refresh result %v, calls=%d, worker error=%v; want one refresh and cancellation", name, refreshErr, calls, err)
+				}
 			}
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), shutdownBound)

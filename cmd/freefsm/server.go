@@ -22,6 +22,14 @@ type instanceRoutes struct {
 	apiOrigins []string
 }
 
+func (i instanceRoutes) rejectIfStopping(w http.ResponseWriter, r *http.Request) bool {
+	if i.lifetime == nil || i.lifetime.Err() == nil {
+		return false
+	}
+	writeAdmissionFailure(w, r, "Service stopping", i.apiOrigins)
+	return true
+}
+
 func newApplicationHandler(apiHandler, webHandler http.Handler, instances ...instanceRoutes) http.Handler {
 	webCSRF := appmw.BrowserCSRF(webHandler)
 
@@ -43,20 +51,24 @@ func newApplicationHandler(apiHandler, webHandler http.Handler, instances ...ins
 				return
 			}
 			defer release()
+			if instance.rejectIfStopping(w, r) {
+				return
+			}
 			if err := instance.refresh(); err != nil {
 				writeAdmissionFailure(w, r, "Instance connections unavailable", instance.apiOrigins)
+				return
+			}
+			// Refresh can outlast the start of shutdown even when it succeeds.
+			if instance.rejectIfStopping(w, r) {
 				return
 			}
 			normal.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
-	logged := queryRedactedRequestLogger(admitted)
+	logged := redactedRequestLogger(admitted)
 	r.Mount("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if len(instances) > 0 && instances[0].lifetime != nil {
-			if instances[0].lifetime.Err() != nil {
-				writeAdmissionFailure(w, r, "Service stopping", instances[0].apiOrigins)
-				return
-			}
+		if len(instances) > 0 && instances[0].rejectIfStopping(w, r) {
+			return
 		}
 		if len(instances) > 0 && (r.URL.Path == "/settings/backup" || strings.HasPrefix(r.URL.Path, "/settings/backup/")) {
 			// No URL/body/header logging on the capability-bearing control surface.
@@ -79,13 +91,19 @@ func writeAdmissionFailure(w http.ResponseWriter, r *http.Request, browserMessag
 	http.Error(w, browserMessage, http.StatusServiceUnavailable)
 }
 
-// Request queries can contain invitation/recovery capabilities. Give the logger
-// a redacted snapshot while preserving the original URL for request handling.
-func queryRedactedRequestLogger(next http.Handler) http.Handler {
+// Invitation and recovery links carry credentials in the query; Delivery
+// tracking links carry one in the path. Only redact the logger's snapshot.
+func redactedRequestLogger(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		logged := r.Clone(r.Context())
 		logged.URL.RawQuery = ""
 		logged.URL.ForceQuery = false
+		// Match the decoded path, including escaped separators, and discard
+		// the original encoding so no formatter can recover the token.
+		if strings.HasPrefix(logged.URL.Path, "/delivery/open/") {
+			logged.URL.Path = "/delivery/open/redacted"
+			logged.URL.RawPath = ""
+		}
 		logged.RequestURI = logged.URL.EscapedPath()
 		chimw.Logger(http.HandlerFunc(func(w http.ResponseWriter, logRequest *http.Request) {
 			next.ServeHTTP(w, r.WithContext(logRequest.Context()))

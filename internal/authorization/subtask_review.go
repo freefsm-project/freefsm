@@ -51,6 +51,42 @@ func (s *Service) SubtaskReview(ctx context.Context, a Actor, jobID int64) (Subt
 	return result, err
 }
 
+// Decode the complete snapshot in legacy position order before allocating
+// identities. Repeated titles and tied sort orders are independent rows.
+func decodeLegacySubtasks(raw json.RawMessage) ([]Subtask, error) {
+	var rows []map[string]json.RawMessage
+	if json.Unmarshal(raw, &rows) != nil || rows == nil {
+		return nil, ErrSubtaskInvalid
+	}
+	tasks := make([]Subtask, len(rows))
+	for i, row := range rows {
+		for key := range row {
+			if key != "title" && key != "sort_order" && key != "completed" {
+				return nil, ErrSubtaskReview
+			}
+		}
+		task := &tasks[i]
+		if json.Unmarshal(row["title"], &task.Title) != nil || strings.TrimSpace(task.Title) == "" {
+			return nil, ErrSubtaskInvalid
+		}
+		// JSON null must remain distinguishable from recorded false and zero.
+		var completed *bool
+		if json.Unmarshal(row["completed"], &completed) != nil || completed == nil {
+			return nil, ErrSubtaskInvalid
+		}
+		task.Completed = *completed
+		if value, ok := row["sort_order"]; ok {
+			// Match job_subtasks.sort_order (PostgreSQL integer) on all hosts.
+			var order *int32
+			if json.Unmarshal(value, &order) != nil || order == nil {
+				return nil, ErrSubtaskInvalid
+			}
+			task.SortOrder = int(*order)
+		}
+	}
+	return tasks, nil
+}
+
 // Review adopts only the recorded present state. It creates no historical
 // completion events and leaves unknown completion actor/time NULL. Ordinality
 // maps the evidenced legacy row, never an ongoing Subtask identity.
@@ -86,42 +122,14 @@ func (s *Service) ReviewSubtasks(ctx context.Context, a Actor, jobID int64, snap
 		if fmt.Sprintf("%x", sha256.Sum256(raw)) != snapshot {
 			return ErrConflict
 		}
-		var rows []map[string]json.RawMessage
-		if json.Unmarshal(raw, &rows) != nil || rows == nil {
-			return ErrSubtaskInvalid
-		}
-		tasks := []Subtask{}
-		for _, row := range rows {
-			// Existing unexpected identities/references require a separately
-			// evidenced mapping, never a guessed interpretation or discarded data.
-			for key := range row {
-				if key != "title" && key != "sort_order" && key != "completed" {
-					return ErrSubtaskReview
-				}
-			}
-			var task Subtask
-			if json.Unmarshal(row["title"], &task.Title) != nil || strings.TrimSpace(task.Title) == "" {
-				return ErrSubtaskInvalid
-			}
-			// JSON null must remain distinguishable from recorded false and zero.
-			var completed *bool
-			if json.Unmarshal(row["completed"], &completed) != nil || completed == nil {
-				return ErrSubtaskInvalid
-			}
-			task.Completed = *completed
-			if value, ok := row["sort_order"]; ok {
-				var order *int
-				if json.Unmarshal(value, &order) != nil || order == nil {
-					return ErrSubtaskInvalid
-				}
-				task.SortOrder = *order
-			}
-			task.ID = uuid.NewString()
-			task.CompletionRevision = uuid.NewString()
-			tasks = append(tasks, task)
+		tasks, err := decodeLegacySubtasks(raw)
+		if err != nil {
+			return err
 		}
 		mapping := []map[string]any{}
 		for i, task := range tasks {
+			task.ID = uuid.NewString()
+			task.CompletionRevision = uuid.NewString()
 			_, err := tx.Exec(ctx, `INSERT INTO job_subtasks(id,job_id,title,sort_order,completed,completion_revision,legacy_position) VALUES($1,$2,$3,$4,$5,$6,$7)`, task.ID, jobID, task.Title, task.SortOrder, task.Completed, task.CompletionRevision, i)
 			if err != nil {
 				return err

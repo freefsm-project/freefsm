@@ -101,7 +101,7 @@ func loadAssetAssociationReview(inventory AssetAssociationReview) (AssetAssociat
 		return inventory, fmt.Errorf("Asset association cutover requires explicit Administrator review: export AssetAssociationPreflight and supply FREEFSM_ASSET_ASSOCIATION_REVIEW_FILE (snapshot %s); observed facts are unchanged", inventory.Snapshot)
 	}
 	var review AssetAssociationReview
-	if err = json.Unmarshal(data, &review); err != nil {
+	if !decodeAssetReview(data, &review, "administrator_reviewed", "retain_observed_unknown_dates") {
 		return inventory, fmt.Errorf("invalid Asset association review")
 	}
 	if review.Snapshot != inventory.Snapshot || !sameWorkflowEvidence(review.Evidence, inventory.Evidence) ||

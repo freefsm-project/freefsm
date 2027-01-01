@@ -1,6 +1,6 @@
 # Ownership, masters and Item facets — #111
 
-**Contraction blocked.** Inventory at `28d2b88` plus the Comment preflight and Activity correction
+**Contraction blocked.** Inventory at `28d2b88` plus the Comment and File preflights and Activity correction
 below. Batch IDs are `internal/database/migrations/` filename stems (append
 `.up.sql`); numeric prefixes repeat. These are implemented batches, not a
 claim that an installation has applied them. Match the full names to the
@@ -19,6 +19,22 @@ Paths below are relative to `internal/` unless stated otherwise.
 | `004_items`, `027_soft_delete`, `051_customer_company_backfill`, `058_item_facets`, `076_job_pricing`, `085_commercial_financial` | One ID: base name/type/description; Pricebook SKU/unit price/taxable/rate; Cost `unit_cost` independent. Preserve inactive and archived flags separately. 058 removes name uniqueness, seeds `item_sku_claims` for recorded nonempty SKUs including archived, and reserves later claims. Compare Job/Estimate/Invoice line snapshots and optional Item provenance, including hidden rows, independently of today's catalog. | Invalid names/types, negative/nonfinite amounts, ambiguous SKU or invalid tax require explicit correction, not defaulting. No guessing old released SKUs or matching free text by name. New selections require base + Pricebook, active and unarchived; no current-price rewrite or Cost copy. Inventory residual null company IDs: `item_boundary.go`, `item.go`, `item_catalog.go`, `item_selection.go` and `activity.go` in `authorization/` still accept companyless Items. Resolve ownership before tightening these readers together. |
 | `002_customers`, `003_locations`, `021_company_id_multitenant`, `027_soft_delete`, `050_customer_child_company_backfill`, `051_customer_company_backfill`, `058_customer_masters`, `068_integration_identity_master_guards` | 050 fills null child company from known Customer; 051 fills eligible null roots with exactly one company and repeats child matching. Keep `account_type` individual/company (Individual/Organization), display name, IDs, recorded primary Location and duplicate people/addresses. No prior primary Contact: default false. Contact Customer and Location typed owner become immutable. | Run repo `cmd/freefsm-master-preflight`; review ambiguous kind, wrong-owner links, null/mismatched company and duplicate primaries. 058 blocks duplicate primary Locations; the report alone does not repair facts. Never merge, infer kind from company name, or create links from defaults. Retain legacy CRM `status`, `assigned_to`, `pipeline_status_id`, `lead_source_id` as data, not lifecycle or grants. |
 | `074_job_planning`, `103_master_lease_dependencies`, `104_lease_placement_timeline`, `112_retained_lease_placement_timeline` | `jobs.customer_contact_id` seeds `job_contacts`; retain historical selections and `deleted_at` as archive evidence, distinct from conversion hiding. Validate unfinished work, commercial, placement and Lease dependencies. Customer cascade covers reviewed Contacts, Locations and Customer-owned Assets only; independent grants per affected type. | Unknown Lease store needs review. Preserve archived rows, old inconsistencies and history for explicit repair; no invented archive actor/time, inferred completion, automatic primary replacement or child revival. Customer restore restores only the Customer. |
+
+### 042 ownership boundary
+
+`database/database.go` locks `companies` first, then the 25 application tables
+with `company_id` through 041 in name order. The inventory includes the 18
+tables altered by 021 plus `asset_types`, `asset_statuses`, `assets`, `files`,
+`activity_logs` (022–026), `dashboard_layouts` (034) and `invitation_tokens`
+(040). Only these 25 participate in null counts, fills and verification.
+An unrelated table with the same column cannot supply an ownership conflict.
+Qualified `ONLY` operations exclude inherited rows. A missing, shadowed,
+extension-owned or unsupported expected table blocks 042; check the installed
+schema and migration connection's search path before retrying.
+
+`database/legacy_tenancy_test.go` compares the list to embedded DDL offline
+and uses disposable pre-042 schemas for private tables, inheritance, multiple
+companies and temporary shadows. These checks have not been run for this change.
 
 ### Asset review snapshots
 
@@ -64,6 +80,40 @@ or explicitly reconcile only proven facts under operator review and rerun
 preflight; it reports the first failing ID, never text, names or untrusted
 type values. If the original identity or target cannot be established, keep
 the source intact and block cutover. No automatic remap, delete or grant.
+
+### File preflight and remediation
+
+**Working changes; no database verification for this preflight.**
+`database/file_ownership_preflight.go` checks installed Files from `025_files`
+onward. `DB.CheckMigrationSource` and `DB.Migrate` inspect the source before
+migration writes, including on a current ledger. This catches conflicts that
+047 could otherwise report only after 042 had replaced inline Invoice payments.
+The runner repeats the check under locks before 042 and 043 backfill ownership
+and again before admission. A later refusal leaves earlier commits in place.
+
+* Match `uploaded_by` to a User and `(object_type, object_id)` to a Customer,
+  Project, Job, Asset, Estimate or Invoice in the File's company. Lease support
+  starts at `108_lease_collaboration`. Include removed Files, inactive Users,
+  archived parents and conversion-hidden documents. An Item or a matching ID
+  under another type cannot satisfy 047.
+* Pending 042 can fill null companies from the sole company or create a legacy
+  company when none exists and all three references lack company IDs. Multiple
+  companies with missing ownership block 042. After 042, pending 043 can fill
+  only the File's missing company from the sole company or exact typed parent.
+  The uploader and parent must already have ownership; 050/051 come too late.
+* `058_file_publication` pairs `removed_at` with `removed_by` but has no
+  remover foreign key. A recorded remover must resolve to a User in the File's
+  company. A different or inactive User is valid. Leave absent removal history
+  absent; the uploader remains the Own anchor.
+
+On refusal, stop writers and workers. Use the first reported File ID and
+reason to compare the company, typed parent, uploader and any removal pair
+against the verified original database, audit records and matching backup.
+Preserve the source. Restore or reconcile only proven facts under operator
+review, then rerun preflight. Never clear a conflicting removal, substitute
+an Administrator or delete the File to pass. Keep cutover blocked if evidence
+is insufficient. Matching IDs cannot rule out historical ID reuse. Check bytes,
+digests, transfer and publication receipts and client attribution separately.
 
 ## Consumer register
 
@@ -112,6 +162,10 @@ retiring it. No zero-consumer or full interrupted-upgrade claim here.
 These are test locations, not execution results. Prefix fixtures use the
 repository migration tree, not a claim of a published historical binary.
 
+* `database/file_ownership_preflight_test.go` covers installed schema selection
+  and synthetic pre-042, pre-043, hidden-document and current Lease/removal
+  cases. Refusal checks compare ledger, companies, File and Invoice evidence.
+  These tests have not been run for this change.
 * `database/file_ownership_migration_integration_test.go` and
   `file_publication_migration_integration_test.go` start through 046;
   `file_publication_client_migration_integration_test.go` checks attribution.

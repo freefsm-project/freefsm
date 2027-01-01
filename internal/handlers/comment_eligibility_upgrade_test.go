@@ -13,6 +13,7 @@ import (
 
 	apiv1 "github.com/freefsm-project/freefsm/internal/api/v1"
 	"github.com/freefsm-project/freefsm/internal/database"
+	"github.com/freefsm-project/freefsm/internal/testutil"
 	"github.com/google/uuid"
 )
 
@@ -38,7 +39,7 @@ func TestCommentSyncEligibilityInstalledUpgradeHTTP(t *testing.T) {
 		}
 	}
 	t.Logf("pre087 source=%s migration-tree=%s", commentEligibilityInstalledSource, strings.TrimSpace(string(git("rev-parse", commentEligibilityInstalledSource+":internal/database/migrations"))))
-	pool, client, _, sessions, company, admin := permissionHTTPFixtureMigrations(t, old)
+	pool, client, _, sessions, company, admin := permissionHTTPFixtureMigrations(t, testutil.HistoricalSettlementSource{MapFS: old})
 	ctx := context.Background()
 	customer := client.Customer.Create().SetCompanyID(company).SetDisplayName("Installed owner").SaveX(ctx)
 	job := client.Job.Create().SetCompanyID(company).SetCustomerID(customer.ID).SetJobType("Installed parent").SaveX(ctx)

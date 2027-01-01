@@ -221,6 +221,28 @@ func TestRestorePreflightRequiresOriginalProviderKeys(t *testing.T) {
 			dst.checkpoint = nil
 		})
 	}
+	t.Run("installed-bytes-changed-after-protection", func(t *testing.T) {
+		defer func() { dst.checkpoint = nil }()
+		changed, committed := false, false
+		dst.checkpoint = func(phase string) error {
+			switch phase {
+			case "protections-applied":
+				// Same length as "reviewed"; only the fresh digest distinguishes it.
+				if err := os.WriteFile(filepath.Join(dst.cfg.UploadDir, "reviewed-file"), []byte("modified"), 0600); err != nil {
+					return err
+				}
+				changed = true
+			case "committed-durable":
+				committed = true
+			}
+			return nil
+		}
+		result := restore(t, stage(t))
+		if !changed || committed || result.Phase != "failed" || result.Failure.Category != FailureArchiveIntegrity {
+			t.Fatalf("installed bytes changed: changed=%v committed=%v phase=%s category=%s", changed, committed, result.Phase, result.Failure.Category)
+		}
+		assertDestinationIntact(t)
+	})
 	// Even independently decryptable ciphertext must agree with the actual
 	// reviewed payload. Exercise the post-apply check and ordinary rollback.
 	injected := false

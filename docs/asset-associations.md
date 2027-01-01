@@ -65,6 +65,11 @@ that restricted file as `FREEFSM_ASSET_ASSOCIATION_REVIEW_FILE` for explicit or
 startup migration. Existing identity review remains separately required when
 that earlier migration is pending.
 
+Supply one UTF-8 JSON object with exactly the six exported top-level fields,
+using their original spelling and case. Duplicate keys anywhere, including
+escaped duplicates, reject the file. Reformatting is fine; preserve case-sensitive
+evidence keys, exact numeric IDs and `null` dates, including those on Job links.
+
 Missing, stale, or incomplete review stops before applying pending migrations.
 The locked cutover rechecks the inventory and stores immutable review evidence.
 It preserves observed owners, placements, original Job pointers and cross-Customer

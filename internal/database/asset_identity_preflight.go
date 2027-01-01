@@ -81,7 +81,7 @@ func loadAssetIdentityReview(inventory AssetIdentityReview) (AssetIdentityReview
 		return inventory, fmt.Errorf("Asset identity review required: export AssetIdentityPreflight, review every identity and supply FREEFSM_ASSET_REVIEW_FILE (snapshot %s)", inventory.Snapshot)
 	}
 	var review AssetIdentityReview
-	if err = json.Unmarshal(data, &review); err != nil {
+	if !decodeAssetReview(data, &review, "resolutions") {
 		return inventory, fmt.Errorf("invalid Asset identity review")
 	}
 	if review.Snapshot != inventory.Snapshot || !sameWorkflowEvidence(review.Evidence, inventory.Evidence) ||

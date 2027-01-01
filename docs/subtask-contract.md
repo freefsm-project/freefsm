@@ -40,6 +40,11 @@ each position to its new permanent UUID. Original title, order and state remain;
 unknown actor/time remain NULL and display as unknown. The review itself is audited
 at its actual acceptance time, separately from completion history.
 
+Each recorded row needs a boolean `completed`. An omitted `sort_order` defaults
+to zero. When present it must be a signed 32-bit integer (`-2147483648` through
+`2147483647`). Explicit `null` in either field or an out-of-range order blocks
+the entire review.
+
 Unexpected historical identity/reference fields, malformed rows and blank titles
 remain blocked non-destructively for evidence-based remediation. Nothing silently
 deletes or normalizes them. Role grants are not inferred, copied or auto-granted.

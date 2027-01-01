@@ -76,9 +76,18 @@ mutations are denied.
 for blank/normalized-colliding definitions and missing/unsupported legacy Tag
 targets. It detects both table and column availability, including the original
 global Tag namespace before migration 021. `DB.Migrate` calls it before running
-*any* pending migration when 059 is included. This prevents historical 046 cleanup from
-erasing evidence before review. Collision checks are repeated within 059 before
-the new constraints are installed in 059.
+*any* pending migration when 059 is included. Collision checks are repeated
+within 059 before the new constraints are installed.
+
+Immediately before running 046, even when the manifest omits 059, `DB.Migrate`
+locks Companies, the six historical parent tables, Tags and Tag links in 046's
+order and modes. Parent locks precede Tag locks so an in-flight conversion can
+finish transferring links. Each migration file runs at `READ COMMITTED` so
+rechecks see writers that committed during a lock wait, even when the session
+defaults to `REPEATABLE READ`. The same transaction rechecks links against Tags
+and those six parents under lock. Missing definitions, missing targets and
+unsupported kinds stop 046 before its historical `DELETE` and report the link
+IDs for review. Earlier migration checkpoints remain committed.
 
 If preflight rejects, retain the database and reported records for explicit
 operator/domain review. The upgrade does not merge records, guess missing

@@ -55,6 +55,9 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 	if err := checkCommentOwnership(ctx, db.Pool); err != nil {
 		return err
 	}
+	if err := checkFileOwnership(ctx, db.Pool); err != nil {
+		return err
+	}
 	var associationReview *AssetAssociationReview
 	for _, f := range files {
 		if f != "076_asset_associations.up.sql" {
@@ -125,10 +128,35 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 	if err := db.ensureMigrationsTable(ctx); err != nil {
 		return fmt.Errorf("ensure migrations table: %w", err)
 	}
-	fresh, err := db.freshInitialization(ctx, files)
+	if slices.Contains(files, mobileSessionsMigration) {
+		if err := preflightSessionInventory(ctx, db.Pool); err != nil {
+			return fmt.Errorf("session classification inventory: %w", err)
+		}
+	}
+	if slices.Contains(files, "042_normalized_invoice_settlement.up.sql") || slices.Contains(files, "053_active_time_entry_invariant.up.sql") {
+		if err := checkLegacyTimeEntries(ctx, db.Pool); err != nil {
+			return err
+		}
+	}
+	if slices.Contains(files, "042_normalized_invoice_settlement.up.sql") {
+		var pending bool
+		if err := db.Pool.QueryRow(ctx, `SELECT NOT EXISTS(SELECT FROM schema_migrations WHERE name='042_normalized_invoice_settlement')`).Scan(&pending); err != nil {
+			return err
+		}
+		if pending {
+			if err := checkSettlementStaging(ctx, db.Pool); err != nil {
+				return err
+			}
+		}
+	}
+	if err := checkInstalledAuthorizationGrants(ctx, db.Pool); err != nil {
+		return err
+	}
+	initialization, err := db.freshInitialization(ctx, files)
 	if err != nil {
 		return err
 	}
+	fresh := initialization != nil
 	var reviewed *WorkflowPreflight
 	if !fresh {
 		for _, file := range files {
@@ -171,9 +199,19 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 			return fmt.Errorf("read migration %s: %w", f, err)
 		}
 
-		tx, err := db.Pool.Begin(ctx)
+		// The ledger read precedes cutover locks. Each post-lock recheck must
+		// see writers that committed while we waited, even on installations
+		// whose session default would pin the ledger read's snapshot.
+		tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 		if err != nil {
 			return fmt.Errorf("begin tx: %w", err)
+		}
+
+		if fresh && f <= "044_category_status_workflows.up.sql" {
+			if err := initialization.recheck(ctx, tx); err != nil {
+				tx.Rollback(ctx)
+				return fmt.Errorf("initialization before %s: %w", name, err)
+			}
 		}
 
 		// Snapshot the actual history before any cutover SQL. Historical ledgers
@@ -200,6 +238,7 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 				return err
 			}
 		}
+		var expectedSettlement settlementFingerprint
 		if f == "042_normalized_invoice_settlement.up.sql" {
 			// Tenancy locks Companies first, then tenant tables (including
 			// Invoices) in stable order through both review and JSON cutover.
@@ -217,9 +256,25 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 				tx.Rollback(ctx)
 				return fmt.Errorf("settlement migration preflight: %w", err)
 			}
+			expectedSettlement, err = fingerprintSettlement(ctx, tx, stagedSettlementFacts)
+			if err != nil {
+				tx.Rollback(ctx)
+				return fmt.Errorf("settlement migration source: %w", err)
+			}
 		}
 		if f == "043_estimate_invoice_conversion.up.sql" || f == "058_comment_threads.up.sql" {
 			if err := lockAndCheckCommentOwnership(ctx, tx); err != nil {
+				tx.Rollback(ctx)
+				return err
+			}
+		}
+		if f == "043_estimate_invoice_conversion.up.sql" {
+			// The Comment check already locked companies, users and all six parents.
+			if _, err := tx.Exec(ctx, `LOCK TABLE files IN ACCESS EXCLUSIVE MODE`); err != nil {
+				tx.Rollback(ctx)
+				return fmt.Errorf("File ownership preflight: lock files: %w", err)
+			}
+			if err := checkFileOwnership(ctx, tx); err != nil {
 				tx.Rollback(ctx)
 				return err
 			}
@@ -237,14 +292,10 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 				return err
 			}
 		}
-		if f == "052_mobile_sessions.up.sql" {
-			// Capture absence of classification/activity before 052's defaults and
-			// backfill. Those defaults are not historical authorization evidence.
-			if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS session_upgrade_inventory (
-			 session_id bigint PRIMARY KEY,user_id bigint,recorded_kind text,
-			 recorded_issue_time timestamptz,recorded_last_use_time timestamptz,
-			 recorded_expiry timestamptz,recorded_revocation timestamptz,disposition text NOT NULL);
-			 INSERT INTO session_upgrade_inventory SELECT id,user_id,NULL,created_at,NULL,expires_at,NULL,'review-required' FROM sessions ON CONFLICT DO NOTHING`); err != nil {
+		var expectedSessions string
+		if f == mobileSessionsMigration {
+			expectedSessions, err = captureSessionInventory(ctx, tx)
+			if err != nil {
 				tx.Rollback(ctx)
 				return fmt.Errorf("session classification inventory: %w", err)
 			}
@@ -295,6 +346,12 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 				return fmt.Errorf("execute migration %s: %w", f, err)
 			}
 		}
+		if f == "046_tag_ownership.up.sql" {
+			if err := lockAndCheckTagOwnership046(ctx, tx); err != nil {
+				tx.Rollback(ctx)
+				return fmt.Errorf("046_tag_ownership vocabulary preflight: %w", err)
+			}
+		}
 		if _, err := tx.Exec(ctx, string(content)); err != nil {
 			tx.Rollback(ctx)
 			return fmt.Errorf("execute migration %s: %w", f, err)
@@ -313,12 +370,12 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 			return fmt.Errorf("record migration %s: migration ledger returned a different name", name)
 		}
 		if f == "044_category_status_workflows.up.sql" {
-			if _, err := tx.Exec(ctx, `DROP TABLE IF EXISTS schema_initialization`); err != nil {
+			if err := dropInitializationMarker(ctx, tx); err != nil {
 				tx.Rollback(ctx)
 				return err
 			}
 		} else if fresh && f < "044_category_status_workflows.up.sql" {
-			if err := checkpointInitialization(ctx, tx); err != nil {
+			if err := initialization.advance(ctx, tx); err != nil {
 				tx.Rollback(ctx)
 				return err
 			}
@@ -347,6 +404,18 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 			tx.Rollback(ctx)
 			return fmt.Errorf("record migration %s: verify checkpoint: unexpected migration ledger changes", name)
 		}
+		if f == "042_normalized_invoice_settlement.up.sql" {
+			if err := verifyConvertedSettlement(ctx, tx, expectedSettlement); err != nil {
+				tx.Rollback(ctx)
+				return fmt.Errorf("settlement migration reconciliation: %w", err)
+			}
+		}
+		if f == mobileSessionsMigration {
+			if err := verifySessionInventory(ctx, tx, expectedSessions); err != nil {
+				tx.Rollback(ctx)
+				return fmt.Errorf("session classification inventory: %w", err)
+			}
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return fmt.Errorf("commit migration %s: %w", f, err)
 		}
@@ -354,38 +423,47 @@ func (db *DB) Migrate(ctx context.Context, migrationsFS fs.FS) error {
 
 	// Admission must use the installed relationships, not a snapshot taken
 	// before the first migration or a previous ownership checkpoint.
-	return checkCommentOwnership(ctx, db.Pool)
+	if err := checkCommentOwnership(ctx, db.Pool); err != nil {
+		return err
+	}
+	if err := checkFileOwnership(ctx, db.Pool); err != nil {
+		return err
+	}
+	return checkInstalledAuthorizationGrants(ctx, db.Pool)
+}
+
+// Frozen at 041: 021 added ownership to existing tables; 022–026, 034
+// (layouts) and 040 created additional owners. Keep the lock order stable.
+var legacyTenantTables = []string{
+	"activity_logs", "asset_statuses", "asset_types", "assets", "comments",
+	"company_settings", "custom_field_definitions", "customer_contacts", "customers",
+	"dashboard_layouts", "estimates", "files", "invitation_tokens", "invoices",
+	"items", "jobs", "locations", "password_reset_tokens", "projects",
+	"status_workflows", "statuses", "tag_links", "tags", "time_entries", "users",
 }
 
 func (db *DB) materializeLegacyTenancy(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `LOCK TABLE companies IN ACCESS EXCLUSIVE MODE`); err != nil {
-		return fmt.Errorf("lock companies: %w", err)
+	// The rechecks and 042 SQL also use unqualified names. Require those to
+	// resolve to the same ordinary application tables as our qualified writes.
+	tables := append([]string{"companies"}, legacyTenantTables...)
+	var schema, invalid string
+	if err := tx.QueryRow(ctx, `SELECT current_schema(), COALESCE((
+		SELECT expected FROM unnest($1::text[]) AS names(expected)
+		WHERE NOT EXISTS (
+			SELECT FROM pg_catalog.pg_class c
+			JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+			WHERE n.nspname=current_schema() AND c.relname=expected
+				AND c.relkind='r' AND c.relpersistence='p' AND pg_catalog.pg_table_is_visible(c.oid)
+				AND NOT EXISTS (SELECT FROM pg_catalog.pg_depend d
+					WHERE d.classid='pg_catalog.pg_class'::regclass AND d.objid=c.oid AND d.deptype='e')
+		) LIMIT 1), '')`, tables).Scan(&schema, &invalid); err != nil {
+		return fmt.Errorf("resolve legacy tenancy tables: %w", err)
 	}
-
-	rows, err := tx.Query(ctx, `SELECT c.table_name
-		FROM information_schema.columns c
-		JOIN information_schema.tables t ON t.table_schema=c.table_schema AND t.table_name=c.table_name
-		WHERE c.table_schema=current_schema() AND c.column_name='company_id' AND t.table_type='BASE TABLE'
-		ORDER BY c.table_name`)
-	if err != nil {
-		return fmt.Errorf("discover tenant-owned tables: %w", err)
+	if invalid != "" {
+		return fmt.Errorf("missing, shadowed or unsupported legacy tenancy table: %s", invalid)
 	}
-	var tables []string
-	for rows.Next() {
-		var table string
-		if err := rows.Scan(&table); err != nil {
-			rows.Close()
-			return fmt.Errorf("scan tenant-owned table: %w", err)
-		}
-		tables = append(tables, table)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return fmt.Errorf("discover tenant-owned tables: %w", err)
-	}
-	rows.Close()
 	for _, table := range tables {
-		if _, err := tx.Exec(ctx, `LOCK TABLE `+pgx.Identifier{table}.Sanitize()+` IN ACCESS EXCLUSIVE MODE`); err != nil {
+		if _, err := tx.Exec(ctx, `LOCK TABLE ONLY `+pgx.Identifier{schema, table}.Sanitize()+` IN ACCESS EXCLUSIVE MODE`); err != nil {
 			return fmt.Errorf("lock tenant-owned table %s: %w", table, err)
 		}
 	}
@@ -394,11 +472,19 @@ func (db *DB) materializeLegacyTenancy(ctx context.Context, tx pgx.Tx) error {
 	if err := checkCommentOwnership(ctx, tx); err != nil {
 		return err
 	}
+	if err := checkFileOwnership(ctx, tx); err != nil {
+		return err
+	}
+	// 021 added company_id, so time_entries is locked through 042 commit.
+	if err := checkLegacyTimeEntries(ctx, tx); err != nil {
+		return err
+	}
 	var companyCount int64
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM companies`).Scan(&companyCount); err != nil {
+	companies := pgx.Identifier{schema, "companies"}.Sanitize()
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM ONLY `+companies).Scan(&companyCount); err != nil {
 		return fmt.Errorf("count companies: %w", err)
 	}
-	nullCounts, err := tenantNullCompanyCounts(ctx, tx, tables)
+	nullCounts, err := tenantNullCompanyCounts(ctx, tx, schema)
 	if err != nil {
 		return err
 	}
@@ -411,28 +497,28 @@ func (db *DB) materializeLegacyTenancy(ctx context.Context, tx pgx.Tx) error {
 		var name string
 		if err := tx.QueryRow(ctx, `SELECT coalesce(
 			CASE WHEN count(*)=1 THEN max(nullif(trim(business_name),'')) END,
-			'FreeFSM') FROM company_settings`).Scan(&name); err != nil {
+			'FreeFSM') FROM ONLY `+pgx.Identifier{schema, "company_settings"}.Sanitize()).Scan(&name); err != nil {
 			return fmt.Errorf("derive legacy company name: %w", err)
 		}
 		// The companies table is locked and empty, making this stable slug collision-free.
-		if err := tx.QueryRow(ctx, `INSERT INTO companies(name,slug) VALUES($1,'legacy') RETURNING id`, name).Scan(&companyID); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO `+companies+`(name,slug) VALUES($1,'legacy') RETURNING id`, name).Scan(&companyID); err != nil {
 			return fmt.Errorf("create legacy company: %w", err)
 		}
 	} else if companyCount == 1 {
-		if err := tx.QueryRow(ctx, `SELECT id FROM companies`).Scan(&companyID); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT id FROM ONLY `+companies).Scan(&companyID); err != nil {
 			return fmt.Errorf("select company: %w", err)
 		}
 	}
 
 	if companyCount <= 1 {
-		for _, table := range tables {
-			query := `UPDATE ` + pgx.Identifier{table}.Sanitize() + ` SET company_id=$1 WHERE company_id IS NULL`
+		for _, table := range legacyTenantTables {
+			query := `UPDATE ONLY ` + pgx.Identifier{schema, table}.Sanitize() + ` SET company_id=$1 WHERE company_id IS NULL`
 			if _, err := tx.Exec(ctx, query, companyID); err != nil {
 				return fmt.Errorf("backfill %s.company_id: %w", table, err)
 			}
 		}
 	}
-	remaining, err := tenantNullCompanyCounts(ctx, tx, tables)
+	remaining, err := tenantNullCompanyCounts(ctx, tx, schema)
 	if err != nil {
 		return err
 	}
@@ -442,11 +528,11 @@ func (db *DB) materializeLegacyTenancy(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func tenantNullCompanyCounts(ctx context.Context, tx pgx.Tx, tables []string) ([]string, error) {
+func tenantNullCompanyCounts(ctx context.Context, tx pgx.Tx, schema string) ([]string, error) {
 	var diagnostics []string
-	for _, table := range tables {
+	for _, table := range legacyTenantTables {
 		var count int64
-		query := `SELECT count(*) FROM ` + pgx.Identifier{table}.Sanitize() + ` WHERE company_id IS NULL`
+		query := `SELECT count(*) FROM ONLY ` + pgx.Identifier{schema, table}.Sanitize() + ` WHERE company_id IS NULL`
 		if err := tx.QueryRow(ctx, query).Scan(&count); err != nil {
 			return nil, fmt.Errorf("count missing ownership in %s: %w", table, err)
 		}
@@ -457,25 +543,40 @@ func tenantNullCompanyCounts(ctx context.Context, tx pgx.Tx, tables []string) ([
 	return diagnostics, nil
 }
 
+// 042 drops both relations in the transaction that creates them. Any visible
+// relation with either name (including a temporary shadow) is unrelated.
+func checkSettlementStaging(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) error {
+	var conflict string
+	if err := q.QueryRow(ctx, `SELECT CASE
+		WHEN to_regclass('settlement_migration_invoice_totals') IS NOT NULL THEN 'settlement_migration_invoice_totals'
+		WHEN to_regclass('settlement_migration_payments') IS NOT NULL THEN 'settlement_migration_payments'
+		ELSE '' END`).Scan(&conflict); err != nil {
+		return err
+	}
+	if conflict != "" {
+		return fmt.Errorf("pending 042_normalized_invoice_settlement conflicts with existing relation %s", conflict)
+	}
+	return nil
+}
+
 // preflightSettlement computes totals with the same canonical Money implementation
 // used by invoice writes. SQL must not approximate line-item rounding or tax rules.
 func (db *DB) preflightSettlement(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS settlement_migration_invoice_totals (
+	if err := checkSettlementStaging(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `CREATE TABLE settlement_migration_invoice_totals (
 		invoice_id BIGINT PRIMARY KEY REFERENCES invoices(id) ON DELETE CASCADE,
 		total_cents BIGINT NOT NULL CHECK(total_cents >= 0))`); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS settlement_migration_payments (
+	if _, err := tx.Exec(ctx, `CREATE TABLE settlement_migration_payments (
 		invoice_id BIGINT NOT NULL REFERENCES invoices(id) ON DELETE CASCADE, ordinal INTEGER NOT NULL,
 		amount_cents BIGINT NOT NULL CHECK(amount_cents > 0), method TEXT NOT NULL, received_date DATE NOT NULL,
 		reference TEXT NOT NULL, notes TEXT NOT NULL, legacy_id TEXT NOT NULL, source JSONB NOT NULL,
 		actor_id BIGINT, created_at TIMESTAMPTZ, PRIMARY KEY(invoice_id,ordinal))`); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `TRUNCATE settlement_migration_invoice_totals`); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `TRUNCATE settlement_migration_payments`); err != nil {
 		return err
 	}
 	rows, err := tx.Query(ctx, `SELECT id, line_items::text, tax_rate::text, payments::text FROM invoices ORDER BY id`)
@@ -524,11 +625,7 @@ func (db *DB) preflightSettlement(ctx context.Context, tx pgx.Tx) error {
 			if !contains([]string{"cash", "check", "credit_card", "transfer", "other"}, payment.method) {
 				return fmt.Errorf("invoice %d payment %d has unknown method", invoice.id, ordinal+1)
 			}
-			date, dateErr := time.Parse("2006-01-02", payment.date)
-			if dateErr != nil {
-				return fmt.Errorf("invoice %d payment %d date: %w", invoice.id, ordinal+1, dateErr)
-			}
-			if _, err = tx.Exec(ctx, `INSERT INTO settlement_migration_payments VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, invoice.id, ordinal+1, payment.amountCents, payment.method, date, payment.reference, payment.notes, payment.id, payment.source, payment.actorID, payment.createdAt); err != nil {
+			if _, err = tx.Exec(ctx, `INSERT INTO settlement_migration_payments VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, invoice.id, ordinal+1, payment.amountCents, payment.method, payment.date, payment.reference, payment.notes, payment.id, payment.source, payment.actorID, payment.createdAt); err != nil {
 				return err
 			}
 		}
@@ -537,11 +634,12 @@ func (db *DB) preflightSettlement(ctx context.Context, tx pgx.Tx) error {
 }
 
 type legacyPayment struct {
-	id, method, date, reference, notes string
-	amountCents                        int64
-	source                             json.RawMessage
-	actorID                            *int64
-	createdAt                          *time.Time
+	id, method, reference, notes string
+	date                         time.Time
+	amountCents                  int64
+	source                       json.RawMessage
+	actorID                      *int64
+	createdAt                    *time.Time
 }
 
 func decodeLegacyPayments(encoded string) ([]legacyPayment, error) {
@@ -554,40 +652,108 @@ func decodeLegacyPayments(encoded string) ([]legacyPayment, error) {
 	}
 	payments := make([]legacyPayment, 0, len(entries))
 	seen := map[string]struct{}{}
-	for _, entry := range entries {
-		var raw struct {
-			ID        string      `json:"id"`
-			Amount    json.Number `json:"amount"`
-			Method    string      `json:"method"`
-			Date      string      `json:"date"`
-			Reference string      `json:"reference"`
-			Notes     string      `json:"notes"`
-			ActorID   *int64      `json:"actor_id"`
-			CreatedAt *time.Time  `json:"created_at"`
+	for i, entry := range entries {
+		payment, err := decodeLegacyPayment(entry)
+		if err != nil {
+			return nil, fmt.Errorf("payment %d: %w", i+1, err)
 		}
-		decoder := json.NewDecoder(strings.NewReader(string(entry)))
-		decoder.DisallowUnknownFields()
-		decoder.UseNumber()
-		if err := decoder.Decode(&raw); err != nil || raw.Amount == "" || raw.Method == "" || raw.Date == "" {
-			return nil, errors.New("malformed payment object")
-		}
-		rat, ok := new(big.Rat).SetString(string(raw.Amount))
-		if !ok {
-			return nil, errors.New("invalid payment amount")
-		}
-		rat.Mul(rat, big.NewRat(100, 1))
-		if !rat.IsInt() || !rat.Num().IsInt64() {
-			return nil, errors.New("payment amount must be exact cents")
-		}
-		if raw.ID != "" {
-			if _, exists := seen[raw.ID]; exists {
+		if payment.id != "" {
+			if _, exists := seen[payment.id]; exists {
 				return nil, errors.New("duplicate payment id")
 			}
-			seen[raw.ID] = struct{}{}
+			seen[payment.id] = struct{}{}
 		}
-		payments = append(payments, legacyPayment{id: raw.ID, method: raw.Method, date: raw.Date, reference: raw.Reference, notes: raw.Notes, amountCents: rat.Num().Int64(), source: entry, actorID: raw.ActorID, createdAt: raw.CreatedAt})
+		payments = append(payments, payment)
 	}
 	return payments, nil
+}
+
+// Each entry is already valid JSON from the outer array. Read scalar tokens
+// directly: struct decoding folds key case and silently overwrites duplicates.
+func decodeLegacyPayment(entry json.RawMessage) (legacyPayment, error) {
+	decoder := json.NewDecoder(strings.NewReader(string(entry)))
+	decoder.UseNumber()
+	start, err := decoder.Token()
+	if err != nil || start != json.Delim('{') {
+		return legacyPayment{}, errors.New("malformed payment object")
+	}
+	p := legacyPayment{source: entry}
+	var date string
+	text := map[string]*string{
+		"id": &p.id, "method": &p.method, "date": &date,
+		"reference": &p.reference, "notes": &p.notes,
+	}
+	seen := make(map[string]bool)
+	for decoder.More() {
+		key, err := decoder.Token()
+		name, ok := key.(string)
+		if err != nil || !ok || seen[name] {
+			return legacyPayment{}, errors.New("invalid or duplicate payment field")
+		}
+		seen[name] = true
+		value, err := decoder.Token()
+		if err != nil {
+			return legacyPayment{}, err
+		}
+		switch name {
+		case "amount":
+			number, ok := value.(json.Number)
+			if !ok {
+				return legacyPayment{}, errors.New("payment amount must be a JSON number")
+			}
+			rat, ok := new(big.Rat).SetString(number.String())
+			if !ok {
+				return legacyPayment{}, errors.New("invalid payment amount")
+			}
+			rat.Mul(rat, big.NewRat(100, 1))
+			if !rat.IsInt() || !rat.Num().IsInt64() {
+				return legacyPayment{}, errors.New("payment amount must be exact cents")
+			}
+			p.amountCents = rat.Num().Int64()
+		case "actor_id":
+			if value == nil {
+				continue
+			}
+			number, ok := value.(json.Number)
+			if !ok {
+				return legacyPayment{}, errors.New("payment actor_id must be an integer")
+			}
+			id, err := number.Int64()
+			if err != nil {
+				return legacyPayment{}, errors.New("invalid payment actor_id")
+			}
+			p.actorID = &id
+		case "created_at":
+			if value == nil {
+				continue
+			}
+			stamp, ok := value.(string)
+			if !ok {
+				return legacyPayment{}, errors.New("payment created_at must be a string")
+			}
+			at, ok := parsePostgresInstant(stamp)
+			if !ok {
+				return legacyPayment{}, errors.New("invalid payment created_at")
+			}
+			p.createdAt = &at
+		default:
+			dest, known := text[name]
+			s, ok := value.(string)
+			if !known || !ok {
+				return legacyPayment{}, errors.New("unknown payment field or invalid text value")
+			}
+			*dest = s
+		}
+	}
+	if !seen["amount"] || p.method == "" {
+		return legacyPayment{}, errors.New("malformed payment object")
+	}
+	received, ok := parsePostgresDate(date)
+	if !ok {
+		return legacyPayment{}, errors.New("invalid payment date")
+	}
+	p.date = received
+	return p, nil
 }
 
 func contains(values []string, value string) bool {

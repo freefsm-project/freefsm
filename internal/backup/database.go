@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/freefsm-project/freefsm/internal/database"
 	"github.com/freefsm-project/freefsm/internal/emailpolicy"
 	"github.com/jackc/pgx/v5"
 )
@@ -495,38 +496,150 @@ func (m *Manager) apply(ctx context.Context, trusted, data, reviewedDigest strin
 	}
 	return nil
 }
-func (m *Manager) mappings(ctx context.Context) ([]pathMapping, error) {
+
+type fileReference struct {
+	path   string
+	size   *int64
+	digest *string
+}
+
+func (r fileReference) reconcile(root string, files map[string]payload) (pathMapping, error) {
+	// Abs cleans before resolving. A missing or non-directory component in
+	// "missing/../file" must not disappear into a valid inventory entry.
+	// Keep historical relative paths, including a leading "./".
+	var leaf string
+	for part := range strings.SplitSeq(filepath.ToSlash(r.path), "/") {
+		if part == ".." {
+			return pathMapping{}, engineFailure(FailureFileReferences, "database file reference contains parent traversal")
+		}
+		leaf = part
+	}
+	if leaf == "" || leaf == "." {
+		return pathMapping{}, engineFailure(FailureFileReferences, "database file reference requires a regular file")
+	}
+	abs, err := filepath.Abs(r.path)
+	if err != nil {
+		return pathMapping{}, err
+	}
+	rel, err := filepath.Rel(root, abs)
+	if err != nil || !safeRelative(rel) {
+		return pathMapping{}, engineFailure(FailureFileReferences, "database references file outside upload root")
+	}
+	item, ok := files[rel]
+	if !ok {
+		return pathMapping{}, engineFailure(FailureFileReferences, "database references missing or unsafe file")
+	}
+	if r.size != nil && *r.size != item.Size {
+		return pathMapping{}, engineFailure(FailureFileReferences, "recorded file size differs from upload")
+	}
+	if r.digest != nil && *r.digest != item.SHA256 {
+		return pathMapping{}, engineFailure(FailureFileReferences, "recorded file digest differs from upload")
+	}
+	return pathMapping{r.path, rel}, nil
+}
+
+func (m *Manager) mappings(ctx context.Context, uploads []payload) ([]pathMapping, error) {
+	return m.fileMappings(ctx, uploads, true)
+}
+
+func (m *Manager) fileMappings(ctx context.Context, uploads []payload, includeLogos bool) ([]pathMapping, error) {
 	c, e := m.connect(ctx)
 	if e != nil {
 		return nil, e
 	}
 	defer c.Close(ctx)
-	rows, e := c.Query(ctx, `SELECT file_path FROM public.files WHERE file_path <> '' UNION SELECT invoice_logo_path FROM public.company_settings WHERE invoice_logo_path <> ''`)
+	return m.readFileMappings(ctx, c, uploads, includeLogos)
+}
+
+// Verify the installed generation under exclusive maintenance. Use the same
+// dedicated connection after the file cursor closes, never an application pool
+// that might still refer to the generation replaced by restore.
+func (m *Manager) verifyInstalledData(ctx context.Context, files []payload) error {
+	c, err := m.connect(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.Close(ctx)
+	if _, err := m.readFileMappings(ctx, c, files, true); err != nil {
+		return err
+	}
+	return verifyProtectedGrants(ctx, c)
+}
+
+func verifyProtectedGrants(ctx context.Context, c *pgx.Conn) error {
+	err := database.CheckRestoredAuthorizationGrants(ctx, c)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return engineFailure(FailureDatabaseApply, "cannot verify protected Administrator grants; review the installed 055 schema, ledger and permissions")
+	}
+	return nil
+}
+
+func (m *Manager) readFileMappings(ctx context.Context, c *pgx.Conn, uploads []payload, includeLogos bool) ([]pathMapping, error) {
+	// On this dedicated connection PostgreSQL must error if a policy would
+	// filter any referenced table. This setting does not bypass row security.
+	if _, e := c.Exec(ctx, `SET row_security = off`); e != nil {
+		return nil, e
+	}
+	// Older schemas predate digests; path-only fixtures also lack file_size.
+	// Project each recorded fact independently, preserving SQL NULL as unknown.
+	var hasSize, hasDigest, sameTables bool
+	if e := c.QueryRow(ctx, `SELECT count(*) FILTER (WHERE attname='file_size') > 0,
+		count(*) FILTER (WHERE attname='sha256') > 0,
+		'files'::regclass='public.files'::regclass AND
+			(NOT $1 OR to_regclass('company_settings')=to_regclass('public.company_settings'))
+		FROM pg_attribute WHERE attrelid='public.files'::regclass AND NOT attisdropped`, includeLogos).
+		Scan(&hasSize, &hasDigest, &sameTables); e != nil {
+		return nil, e
+	}
+	// Migrations use unqualified names; backup always inventories public.
+	if !sameTables {
+		return nil, engineFailure(FailureFileReferences, "application file references resolve outside the backup schema")
+	}
+	size, digest := "NULL::bigint", "NULL::text"
+	if hasSize {
+		size = "file_size"
+	}
+	if hasDigest {
+		// Bound malformed values without turning them into legacy unknowns.
+		digest = "CASE WHEN octet_length(sha256) <> 64 THEN '' ELSE sha256 END"
+	}
+	query := `SELECT file_path, ` + size + `, ` + digest + ` FROM public.files`
+	if includeLogos {
+		query += ` UNION ALL SELECT invoice_logo_path, NULL::bigint, NULL::text
+			FROM public.company_settings WHERE invoice_logo_path <> ''`
+	}
+	rows, e := c.Query(ctx, query)
 	if e != nil {
 		return nil, e
 	}
 	defer rows.Close()
+	files := make(map[string]payload, len(uploads))
+	for _, item := range uploads {
+		files[item.Name] = item
+	}
+	seen := make(map[string]bool)
 	var out []pathMapping
 	var metadataBytes int
 	for rows.Next() {
-		var p string
-		if e = rows.Scan(&p); e != nil {
+		var ref fileReference
+		if e = rows.Scan(&ref.path, &ref.size, &ref.digest); e != nil {
 			return nil, e
 		}
-		abs, e := filepath.Abs(p)
+		// Check every File, including removed rows and shared paths, before
+		// deduplicating the manifest's path rebase instructions.
+		mapping, e := ref.reconcile(m.cfg.UploadDir, files)
 		if e != nil {
 			return nil, e
 		}
-		rel, e := filepath.Rel(m.cfg.UploadDir, abs)
-		if e != nil || !safeRelative(rel) {
-			return nil, engineFailure(FailureFileReferences, "database references file outside upload root")
+		if seen[ref.path] {
+			continue
 		}
-		s, e := os.Lstat(abs)
-		if e != nil || !s.Mode().IsRegular() {
-			return nil, engineFailure(FailureFileReferences, "database references missing or unsafe file")
-		}
-		out = append(out, pathMapping{p, rel})
-		metadataBytes += len(p) + len(rel) + 64
+		seen[ref.path] = true
+		out = append(out, mapping)
+		metadataBytes += len(ref.path) + len(mapping.Relative) + 64
 		if metadataBytes > maxManifest/2 {
 			return nil, engineFailure(FailureResourceLimit, "file reference metadata exceeds resource limit")
 		}

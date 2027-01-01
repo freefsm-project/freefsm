@@ -115,7 +115,14 @@ freefsm -config /path/to/config -upgrade-review dispatch-review <request.json >j
 
 Use JSON `null` for absent interval/window/date values and `[]` for no assignees.
 Use absolute RFC 3339 timestamps with `Z` or an explicit `±HH:MM` offset for
-every instant. Supply `assignee_ids` as unique numeric IDs. Retain all existing
+every instant. PostgreSQL accepts offsets from `-15:59` through `+15:59`.
+Use microsecond precision: digits beyond the sixth fractional place must all
+be zero. Supply both `start` and `end` or leave both null. The start must
+precede the end in absolute time, even when their offsets differ. An optional
+arrival window requires both bounds and a scheduled start. The start may
+equal either bound, including when both bounds are the same instant.
+
+Supply `assignee_ids` as unique numeric IDs. Retain all existing
 relational assignees and resolvable JSON `user_id` values. A conflicting
 `preserved_user_id` requires human review. Keep this form metadata in the
 original source; it never requires adding that person as a current assignee.
@@ -123,8 +130,7 @@ An ordinary post-cutover dispatch can remove an assignee prospectively.
 Existing assignment IDs and historical labels are preserved;
 labels are no longer operational semantics. Legacy visits remain recorded
 historical source, never additional schedules. New relationships may only name
-reviewed same-company people. Use an ordered interval and an arrival window
-containing its start. The decision records a current review only.
+reviewed same-company people. The decision records a current review only.
 
 An existing relationship or recorded JSON `user_id` may be retained while
 disabled. Stop on unresolved conflicts. The user remains unavailable and
@@ -141,13 +147,18 @@ Submit the reviewed decision:
 freefsm -config /path/to/config -upgrade-review approve-dispatch <decision.json >result.json
 ```
 
-`approve-dispatch` returns `{}` after staging or replacing that Job's decision
+`approve-dispatch` checks the schedule, offsets and precision before staging.
+Invalid input leaves any previous decision in place. The command returns `{}`
+after staging or replacing that Job's decision
 and recording `cutover.dispatch.approve` atomically. The latest maintenance
 audit must match the reviewer and Role and bind the Job ID, source, plan,
 reviewer, review time and reason by digest. **Re-review every legacy staged
 approval lacking this audit**, even for a Job otherwise requiring no review.
-Use the two commands above to replace it. Never create or edit approval or
-audit rows manually.
+Migration preflight also checks previously staged plans against the current
+schedule and precision rules. If a plan fails, fetch the source again with
+`dispatch-review`, review the exact instants against the evidence and submit
+a corrected decision with `approve-dispatch`. Never round a timestamp to pass
+validation or edit approval or audit rows manually.
 
 Staging does not complete validation. Run `freefsm -config /path/to/config -migrate`
 separately. Under lock the runner and migration recheck the audit, current

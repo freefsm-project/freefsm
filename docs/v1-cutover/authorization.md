@@ -16,6 +16,37 @@ not evidence that a particular installation ran it or approved its mappings.
 | Ongoing: `055`, `059_directory_assignment_availability`, `070_invitation_decisions` | Protected ID 1/name/grants guarded; new catalog action goes to protected Administrator at broadest valid scope only. No new nonprotected defaults on upgrade. `SaveRole` validates revisions and dependencies, `AssignReviewedUser` checks the displayed snapshot under lock before changing membership, `RemoveRole` replaces assignments atomically, `SetEnabled(false)` revokes sessions and recovery. Directory availability and invitations are distinct from grants. | `TestReadyRoleAssignmentRejectsGrantsChangedAfterReviewHTTP`, `TestProtectedCatalogAndFreshDefaults`, `TestRoleReplacementIsAtomicAndStaleEditorCannotRestoreGrants`, `TestConcurrentSealedSelfDisablePreservesAdministratorThroughHTTP`. Deferred invariant tests enabled, company-linked, bcrypt-shaped storage; it cannot prove a known usable password. Verify an actual restored login. |
 | Session and actor evidence: `052_mobile_sessions`, `057_protected_host_audit`, `070_recovery_purpose`, `072_session_lifecycle`, `074_device_pairing`, `074_protected_audit_evidence`, `113_lease_billing_worker` | Preserve recorded deadlines and revocations; ambiguous inventory requires reauthentication, not invented use. Preserve prior permission/action, actor and Role IDs. New audit inserts capture available event-time identity UUIDs/names, session/device, operation and occurrence. Host UID, anonymous request and billing worker are separate kinds, not Product Users. | Do not backfill missing names, operation times or Role history from current rows. `protectedaudit` reserves zero Role ID for transition. Retain `authorization_audit`, ordinary activity, session inventory and receipts separately. |
 
+### Installed Administrator grants (055 onward)
+
+`CheckMigrationSource` checks installations that record `055_authorization_expansion`,
+including restarts with no pending SQL. `Migrate` checks before applying pending
+files and again before admission. These read-only checks require unfiltered
+access to Roles, permissions and grants. The only protected Role must be ID 1,
+named `Administrator`. It must hold exactly one grant per installed permission
+at the broadest scope (A, then J, C, O; U and S are standalone), including
+`administration` at S.
+
+The `authorization_new_permission` trigger must fire unconditionally after
+each permission insert and call the application schema's 055 function. The
+check compares its stored body to the shipped source, allowing CRLF line
+endings. Even a locally reformatted body requires review.
+
+The function's `ON CONFLICT` also requires the partial unique index shipped
+as `authorization_protected_grant_action` on `authorization_grants`, with
+`(role_id, permission) WHERE role_id=1`. Preflight checks for a live, valid, write-ready
+index with immediate uniqueness, both key columns and the 055 predicate, even
+when all current grants are correct. Either `quote_all_identifiers` setting
+is supported. Index name, key order and included columns may differ.
+
+On refusal, keep traffic stopped and compare the schema, ledger and grants with verified
+installation records. A final admission failure can follow committed migration
+files. Inspect the current ledger before retrying.
+
+This check does not reconstruct the full catalog, validate every prerequisite,
+approve mappings or repair grants. Invalid nonprotected sets remain available
+for explicit review. See `authorization_grants_preflight_test.go` and
+`authorization_grants_preflight_integration_test.go` in `internal/database/`.
+
 ### Phase 3 working changes: offline activation
 
 At the [exact checkpoint before `076_job_dispatch`](batches.md#dispatch-review-before-startup),
@@ -74,6 +105,7 @@ The production router tests use migrated PostgreSQL, real sessions and HTML.
 
 | Former gate | Replacement | Regression evidence in `handlers/` |
 | --- | --- | --- |
+| Legacy labels on Item and User Activity widgets | Item reads use `ActivityTarget` and the operational Activity projection. User widgets and exact User history require a current same-company account, protected Administrator and sealed, audited `audit.view`. Refresh and View All keep the exact filter. Tag and Asset configuration viewers retain their recent Activity feeds; only protected Administrators receive links to sealed history. | `TestActivityWidgetsRequireBoundAuthorityForItemsAndUsers`, `TestActivityWidgetDestinations`, `TestActivityWidgetAuthorityHTTP` (source coverage; execution pending). |
 | Viewer labels for administrative history links and conversion lineage | `activity.go:ListAll` retains protected Administrator and sealed `audit.view` checks. Current grants resolve live links and explicitly authorized conversion lineage. General history keeps events even when targets are gone. | `TestAdministrativeHistoryIgnoresLegacyRoleHTTP` covers `tech` and `dispatcher` labels, hidden source history, live Invoice links and denial after reassignment. |
 | Legacy labels on Estimate conversion and Invoice reversion detail controls | Bound `ConversionEligibility` and `RevertEligibility` in `conversion/conversion.go` use `ParentAccess`: conversion requires both `estimate.convert` and `invoice.create` on the Estimate; reversion requires `invoice.revert` on the Invoice. Unbound callers retain the `authorizeDocument` fallback. | `TestConversionDetailControlsIgnoreLegacyRoleHTTP` covers `tech` and `dispatcher` labels and independent Invoice Create authority. |
 | `DispatcherOrAdmin` on Customer Project options and Invoice preparation | Customer visibility plus Project View A with bounded collection reads, or Invoice Create A with existing independent pricing and selected-Customer checks. | `TestProjectOptionsIgnoreLegacyRoleHTTP`, `TestCustomerInvoiceEditorIgnoresLegacyRoleHTTP` use identical grants with `tech` and `dispatcher`, then remove authority. |

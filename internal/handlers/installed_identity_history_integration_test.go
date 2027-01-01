@@ -57,7 +57,8 @@ func installedIdentityMigrations(t *testing.T) fstest.MapFS {
 }
 
 func TestInstalledIdentityHistoryHTTP(t *testing.T) {
-	pool, client, _, sessions, company, admin := permissionHTTPFixtureMigrations(t, installedIdentityMigrations(t))
+	source := testutil.HistoricalSettlementSource{MapFS: installedIdentityMigrations(t)}
+	pool, client, _, sessions, company, admin := permissionHTTPFixtureMigrations(t, source)
 	ctx := context.Background()
 	c := client.Customer.Create().SetCompanyID(company).SetDisplayName("Secret installed owner").SaveX(ctx)
 	j := client.Job.Create().SetCompanyID(company).SetCustomerID(c.ID).SetJobType("Secret installed target").SaveX(ctx)

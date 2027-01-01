@@ -20,6 +20,42 @@ func TestSettlementMigration042Integration(t *testing.T) {
 		t.Skip("set FREEFSM_TEST_DATABASE_URL to run PostgreSQL migration tests")
 	}
 
+	for _, table := range []string{"settlement_migration_invoice_totals", "settlement_migration_payments"} {
+		t.Run("preserves existing "+table+" on retry", func(t *testing.T) {
+			db, ctx := migrationDatabaseThrough041(t, dsn)
+			if err := db.CheckMigrationSource(ctx); err != nil {
+				t.Fatalf("clean 041 source: %v", err)
+			}
+			name := pgx.Identifier{table}.Sanitize()
+			if _, err := db.Pool.Exec(ctx, `CREATE TABLE `+name+` AS SELECT 'unrelated'::text AS marker`); err != nil {
+				t.Fatal(err)
+			}
+			snapshot := func() string {
+				t.Helper()
+				var state string
+				if err := db.Pool.QueryRow(ctx, `SELECT jsonb_build_array(
+					(SELECT jsonb_agg(m ORDER BY m.name) FROM schema_migrations m),
+					(SELECT jsonb_agg(r) FROM `+name+` r))::text`).Scan(&state); err != nil {
+					t.Fatal(err)
+				}
+				return state
+			}
+			before := snapshot()
+			files := settlementMigrationFS(t)
+			for attempt := 1; attempt <= 2; attempt++ {
+				if err := db.CheckMigrationSource(ctx); err == nil || !strings.Contains(err.Error(), table) {
+					t.Fatalf("source check %d: expected conflict with %s, got %v", attempt, table, err)
+				}
+				if err := db.Migrate(ctx, files); err == nil || !strings.Contains(err.Error(), table) {
+					t.Fatalf("migration %d: expected conflict with %s, got %v", attempt, table, err)
+				}
+				if snapshot() != before {
+					t.Fatalf("attempt %d changed the ledger or unrelated rows", attempt)
+				}
+			}
+		})
+	}
+
 	t.Run("materializes zero-company legacy tenancy", func(t *testing.T) {
 		db, ctx := migrationDatabaseThrough041(t, dsn)
 		if _, err := db.Pool.Exec(ctx, `UPDATE company_settings SET business_name='Legacy Service', timezone='America/New_York'`); err != nil {

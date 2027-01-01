@@ -13,6 +13,7 @@ import (
 
 	"github.com/freefsm-project/freefsm/internal/authorization"
 	"github.com/freefsm-project/freefsm/internal/database"
+	"github.com/freefsm-project/freefsm/internal/testutil"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -26,14 +27,18 @@ func operationalExportDB(t *testing.T) (*pgxpool.Pool, authorization.Actor, int6
 	if dsn == "" {
 		t.Skip("set FREEFSM_TEST_DATABASE_URL")
 	}
+	// The worker advisory lock is shared across schemas in a database.
+	if os.Getenv("FREEFSM_BACKUP_TEST_ADMIN_URL") != "" {
+		dsn = testutil.InstanceDatabase(t)
+	}
 	ctx := context.Background()
 	root, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(root.Close)
 	schema := fmt.Sprintf("export98_%d", time.Now().UnixNano())
 	if _, err := root.Exec(ctx, "CREATE SCHEMA "+pgx.Identifier{schema}.Sanitize()); err != nil {
-		root.Close()
 		t.Fatal(err)
 	}
 	config, err := pgxpool.ParseConfig(dsn)
@@ -48,7 +53,6 @@ func operationalExportDB(t *testing.T) (*pgxpool.Pool, authorization.Actor, int6
 	t.Cleanup(func() {
 		pool.Close()
 		_, _ = root.Exec(ctx, "DROP SCHEMA "+pgx.Identifier{schema}.Sanitize()+" CASCADE")
-		root.Close()
 	})
 	if err := (&database.DB{Pool: pool}).Migrate(ctx, database.MigrationFS()); err != nil {
 		t.Fatal(err)

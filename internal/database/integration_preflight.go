@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -23,27 +24,29 @@ func (db *DB) IntegrationPreflight(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	var warnings []string
-	if _, err := hasCredentialColumn(ctx, tx); err != nil {
+	hasPassword, err := hasCredentialColumn(ctx, tx)
+	if err != nil {
 		return nil, err
 	}
 	if settings {
-		rows, err := tx.Query(ctx, `SELECT id,coalesce(to_jsonb(s)->>'smtp_password',''),coalesce(to_jsonb(s)->>'map_tile_url',''),coalesce(to_jsonb(s)->>'geocoder_url','') FROM company_settings s ORDER BY id`)
+		rows, err := tx.Query(ctx, `SELECT id,to_jsonb(s)->>'smtp_password',coalesce(to_jsonb(s)->>'map_tile_url',''),coalesce(to_jsonb(s)->>'geocoder_url','') FROM company_settings s ORDER BY id`)
 		if err != nil {
 			return nil, err
 		}
+		var previous *int64
 		for rows.Next() {
 			var id int64
-			var password, tile, geocoder string
+			var password *string
+			var tile, geocoder string
 			if err := rows.Scan(&id, &password, &tile, &geocoder); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			if password != "" {
-				if _, err := credentials.Open(password); err != nil {
-					rows.Close()
-					return nil, fmt.Errorf("mail settings %d: %w", id, err)
-				}
+			if err := checkSettingsCredential(id, previous, hasPassword, password); err != nil {
+				rows.Close()
+				return nil, err
 			}
+			previous = &id
 			for _, raw := range []string{tile, geocoder} {
 				if raw == "" {
 					continue
@@ -70,4 +73,22 @@ func (db *DB) IntegrationPreflight(ctx context.Context) ([]string, error) {
 		}
 	}
 	return warnings, tx.Commit(ctx)
+}
+
+// The inventory is ordered by settings ID, just as in CredentialMaintenance.
+// Only pre-012 installations can legitimately lack a password field.
+func checkSettingsCredential(id int64, previous *int64, hasPassword bool, password *string) error {
+	if previous != nil && *previous == id {
+		return errors.New("duplicate mail settings ID; resolve ambiguous credentials before continuing")
+	}
+	if password == nil {
+		if hasPassword {
+			return fmt.Errorf("mail settings %d: unexpected NULL SMTP password; review the installation schema", id)
+		}
+		return nil
+	}
+	if err := credentials.Verify(*password); err != nil {
+		return fmt.Errorf("mail settings %d: %w", id, err)
+	}
+	return nil
 }

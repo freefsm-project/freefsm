@@ -155,12 +155,17 @@ func (h *BackupHandler) routeDispatch(routes http.Handler, auth func(http.Handle
 			return
 		}
 		defer release()
-		r = r.WithContext(ctx)
 		if err := h.refresh(); err != nil {
 			http.Error(w, "Instance connections unavailable", 503)
 			return
 		}
-		auth(middleware.AdminOnly(routes)).ServeHTTP(w, r)
+		// The server cancels the request's base context on shutdown, even during refresh.
+		if ctx.Err() != nil {
+			w.Header().Set("Retry-After", "5")
+			http.Error(w, "Service stopping", http.StatusServiceUnavailable)
+			return
+		}
+		auth(middleware.AdminOnly(routes)).ServeHTTP(w, r.WithContext(ctx))
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/settings/backup/action-status" {

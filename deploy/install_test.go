@@ -135,12 +135,17 @@ pkill() {
 kill() {
     echo "kill $*" >> "$trace"
     case "$*" in
-        "-0 1234") [ "$scenario" = running ];;
+        "-0 1234") [ "$scenario" = running ] || [ "$scenario" = zombie ];;
         *) return 2;;
     esac
 }
 pwait() {
     echo "pwait $*" >> "$trace"
+    # Plain pwait succeeds while a zombie is still visible to kill -0.
+    if [ "$1" = -r ]; then
+        shift
+        if [ "$scenario" = zombie ]; then scenario=stopped; fi
+    fi
     [ "$*" = "-t 35 1234" ] && [ "$scenario" != timeout ]
 }
 `, 1)
@@ -151,9 +156,10 @@ pwait() {
 	}{
 		{"stale", false, ""},
 		{"denied", false, "pkill\n"},
-		{"timeout", false, "pkill\npwait -t 35 1234\n"},
-		{"running", false, "pkill\npwait -t 35 1234\nkill -0 1234\n"},
-		{"stopped", true, "pkill\npwait -t 35 1234\nkill -0 1234\n"},
+		{"timeout", false, "pkill\npwait -r -t 35 1234\n"},
+		{"running", false, "pkill\npwait -r -t 35 1234\nkill -0 1234\n"},
+		{"zombie", true, "pkill\npwait -r -t 35 1234\nkill -0 1234\n"},
+		{"stopped", true, "pkill\npwait -r -t 35 1234\nkill -0 1234\n"},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
 			root := t.TempDir()

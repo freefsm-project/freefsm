@@ -25,7 +25,7 @@ func (s *Service) RunLeaseBilling(ctx context.Context, control *instancecontrol.
 		work, release, err := control.Enter(ctx)
 		if err == nil {
 			err = refresh()
-			if err == nil {
+			if err == nil && work.Err() == nil {
 				bounded, cancel := context.WithTimeout(work, 30*time.Second)
 				err = s.GenerateLeaseDrafts(bounded)
 				cancel()

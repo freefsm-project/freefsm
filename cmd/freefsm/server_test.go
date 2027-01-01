@@ -42,6 +42,48 @@ func TestApplicationRequestLogsNeverExposeCredentialQueries(t *testing.T) {
 	}
 }
 
+func TestApplicationRequestLogsRedactDeliveryOpenToken(t *testing.T) {
+	var logs bytes.Buffer
+	previous := chimw.DefaultLogger
+	t.Cleanup(func() { chimw.DefaultLogger = previous })
+	logger := chimw.RequestLogger(&chimw.DefaultLogFormatter{Logger: log.New(&logs, "", 0), NoColor: true})
+	chimw.DefaultLogger = func(next http.Handler) http.Handler {
+		logged := logger(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			const safe = "/delivery/open/redacted"
+			if r.URL.Path != safe || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.RequestURI != safe {
+				t.Error("logger received an unredacted Delivery URL")
+			}
+			logged.ServeHTTP(w, r)
+		})
+	}
+	for _, path := range []string{
+		"/delivery/open/canary",
+		"/delivery/open/%63%61%6e%61%72%79",
+		"/%64elivery%2Fopen%2fcanary",
+		"/delivery/open/canary%2Fextra",
+	} {
+		logs.Reset()
+		req := httptest.NewRequest(http.MethodGet, path+"?token=query-canary", nil)
+		originalURL, originalURI := *req.URL, req.RequestURI
+		app := newApplicationHandler(http.NotFoundHandler(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if *r.URL != originalURL || r.RequestURI != originalURI {
+				t.Error("log redaction changed the handler request")
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, req)
+		line := logs.String()
+		if strings.Contains(line, "canary") || strings.Contains(line, "%63%61") {
+			t.Error("request log exposed a Delivery credential")
+		}
+		if w.Code != http.StatusNoContent || !strings.Contains(line, "/delivery/open/redacted") || !strings.Contains(line, "204") {
+			t.Error("missing redacted Delivery request outcome")
+		}
+	}
+}
+
 func TestApplicationAdmissionPrecedesEveryDatabaseRoute(t *testing.T) {
 	c, err := instancecontrol.New(t.TempDir())
 	if err != nil {

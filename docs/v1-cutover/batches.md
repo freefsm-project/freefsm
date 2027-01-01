@@ -22,6 +22,18 @@ each step. A missing or renamed checkpoint rolls back that step. Preflight
 checks the five SMTP column mappings against 012; credential checks require
 unfiltered access to `company_settings`.
 
+While `044_category_status_workflows` or `072_session_lifecycle` is pending,
+production preflight requires a readable, nongenerated `schema_migrations.applied_at`
+with full-precision `timestamptz NOT NULL DEFAULT now()`. PostgreSQL's
+`CURRENT_TIMESTAMP`, `CURRENT_TIMESTAMP(6)` and `transaction_timestamp()` also
+qualify. Application functions sharing a built-in name do not. Workflow review
+compares a newly seeded Project workflow with checkpoint 013. Session review compares recorded
+creation times with checkpoint 052. Once both consumers are installed, a
+name-only ledger suffices; any remaining `NOT NULL applied_at` still needs a
+default for pending name-only inserts. Preflight checks metadata without
+executing defaults. Preserve the original ledger and investigate missing
+evidence; never fill historical timestamps with the current time.
+
 ## Original representations and installed transitions
 
 | Checkpoints (in runner order) | Representation and disposition |

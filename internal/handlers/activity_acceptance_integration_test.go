@@ -5,8 +5,10 @@ import (
 	"encoding/csv"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -15,12 +17,25 @@ import (
 
 	"github.com/freefsm-project/freefsm/internal/authorization"
 	"github.com/freefsm-project/freefsm/internal/database"
+	"github.com/freefsm-project/freefsm/internal/ent"
 	"github.com/freefsm-project/freefsm/internal/exports"
+	"github.com/freefsm-project/freefsm/internal/services"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+func activityExportHTTPFixture(t *testing.T) (*pgxpool.Pool, *ent.Client, http.Handler, *services.SessionService, int64, int64) {
+	t.Helper()
+	// The worker lock spans schemas. Isolate the database while retaining
+	// the permission_http_ schema required by exportSnapshotWriter.
+	if os.Getenv("FREEFSM_BACKUP_TEST_ADMIN_URL") != "" {
+		return permissionHTTPFixtureDatabase(t, admissionDatabase(t), "", database.MigrationFS(), nil)
+	}
+	return permissionHTTPFixture(t)
+}
+
 func TestActivityExportFieldReauthorizationAndSeparateGrantHTTP(t *testing.T) {
-	pool, client, router, sessions, company, admin := permissionHTTPFixture(t)
+	pool, client, router, sessions, company, admin := activityExportHTTPFixture(t)
 	ctx := context.Background()
 	auth := authorization.New(pool)
 	actor := authorization.Actor{UserID: admin}
@@ -64,7 +79,7 @@ func TestActivityExportFieldReauthorizationAndSeparateGrantHTTP(t *testing.T) {
 }
 
 func TestActivityExportSnapshotConcurrencyHTTP(t *testing.T) {
-	pool, client, router, sessions, company, admin := permissionHTTPFixture(t)
+	pool, client, router, sessions, company, admin := activityExportHTTPFixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	mutateSource := exportSnapshotWriter(t, ctx, pool)
@@ -89,8 +104,15 @@ func TestActivityExportSnapshotConcurrencyHTTP(t *testing.T) {
 	if _, err := pool.Exec(ctx, `CREATE FUNCTION pause_activity_export() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.ordinal=129 THEN PERFORM pg_advisory_xact_lock(102129); END IF; RETURN NEW; END $$; CREATE TRIGGER pause_activity_export BEFORE INSERT ON export_records FOR EACH ROW EXECUTE FUNCTION pause_activity_export()`); err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan error, 1)
-	go func() { _, err := exports.Product(pool).ProcessOne(ctx); done <- err }()
+	done := make(chan struct{})
+	t.Cleanup(func() { <-done })
+	go func() {
+		defer close(done)
+		if work, err := exports.Product(pool).ProcessOne(ctx); err != nil || !work {
+			t.Errorf("snapshot worker did not process export: work=%v err=%v", work, err)
+			cancel() // Interrupt waitExportBlocker if the worker never reached the trigger.
+		}
+	}()
 	waitExportBlocker(t, ctx, pool, pid)
 	// Use a distinct fixture administrator for the deliberate out-of-band edit;
 	// the runtime Customer statement guard must remain enabled and observable.
@@ -111,8 +133,9 @@ func TestActivityExportSnapshotConcurrencyHTTP(t *testing.T) {
 	if err := blocker.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
+	<-done
+	if ctx.Err() != nil {
+		t.Fatal(ctx.Err())
 	}
 	rows, err := csv.NewReader(strings.NewReader(requestBody(t, router, cookie, "GET", path+"/download", 200))).ReadAll()
 	if err != nil || len(rows) != 261 {
@@ -181,7 +204,7 @@ func TestActivityUpgradePreservesFactsAndGrantsHTTP(t *testing.T) {
 }
 
 func TestActivityConversionProvenanceExportHTTP(t *testing.T) {
-	pool, client, router, sessions, company, admin := permissionHTTPFixture(t)
+	pool, client, router, sessions, company, admin := activityExportHTTPFixture(t)
 	ctx := context.Background()
 	cookie := sessionCookie(t, ctx, sessions, admin)
 	c := client.Customer.Create().SetCompanyID(company).SetDisplayName("Provenance customer").SaveX(ctx)
@@ -214,7 +237,7 @@ func TestActivityConversionProvenanceExportHTTP(t *testing.T) {
 }
 
 func TestActivityExportFailureRestartExpiryHTTP(t *testing.T) {
-	pool, client, router, sessions, company, admin := permissionHTTPFixture(t)
+	pool, client, router, sessions, company, admin := activityExportHTTPFixture(t)
 	ctx := context.Background()
 	cookie := sessionCookie(t, ctx, sessions, admin)
 	c := client.Customer.Create().SetCompanyID(company).SetDisplayName("Durable activity artifact").SaveX(ctx)
@@ -244,8 +267,8 @@ func TestActivityExportFailureRestartExpiryHTTP(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE export_jobs SET state='Running' WHERE state='Pending'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := exports.Product(pool).ProcessOne(ctx); err != nil {
-		t.Fatal(err)
+	if work, err := exports.Product(pool).ProcessOne(ctx); err != nil || !work {
+		t.Fatalf("restarted worker did not process Running export: work=%v err=%v", work, err)
 	}
 	if work, err := exports.Product(pool).ProcessOne(ctx); err != nil || work {
 		t.Fatalf("restarted completed export duplicated: %v %v", work, err)
@@ -392,7 +415,7 @@ func TestActivityFacetOnlyChangesDoNotAffectPaginationHTTP(t *testing.T) {
 }
 
 func TestActivityRecordedAuthorshipSurvivesRenameHTTP(t *testing.T) {
-	pool, _, router, sessions, _, admin := permissionHTTPFixture(t)
+	pool, _, router, sessions, _, admin := activityExportHTTPFixture(t)
 	ctx := context.Background()
 	cookie := sessionCookie(t, ctx, sessions, admin)
 	fieldPost(t, router, cookie, "/customers", url.Values{"display_name": {"Authorship subject"}, "account_type": {"individual"}}, 303)
@@ -449,7 +472,7 @@ func TestActivityItemFacetSnapshotsHTTP(t *testing.T) {
 }
 
 func TestActivityServiceEntryHistoryRequiresCurrentOperationalAssetHTTP(t *testing.T) {
-	pool, client, router, sessions, company, admin := permissionHTTPFixture(t)
+	pool, client, router, sessions, company, admin := activityExportHTTPFixture(t)
 	ctx := context.Background()
 	auth := authorization.New(pool)
 	c := client.Customer.Create().SetCompanyID(company).SetDisplayName("Service history customer").SaveX(ctx)

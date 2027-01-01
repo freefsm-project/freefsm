@@ -159,35 +159,46 @@ func TestExactSourceInstalledHistories(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(db.Close)
+			// The child also compiles this test, but neither historical DB had
+			// CheckMigrationSource. Require it on the candidate in the parent.
+			candidate, ok := any(db).(interface {
+				CheckMigrationSource(context.Context) error
+			})
+			if !ok {
+				t.Fatal("candidate DB lacks CheckMigrationSource")
+			}
 			source := exactHistorySQL(t, pin)
 			// Execute the historical initializer AND its pinned dependencies. Current
 			// validation may evolve; it must never silently initialize old evidence.
 			dir := t.TempDir()
-			// Neither pin had Asset association review. Its current implementation
-			// depends on current workflow validation. -run still compiles every
-			// test, so isolate the child from candidate tests too, then restore
-			// the fixture helpers and their dependencies from the same pin.
-			// The parent uses the unmodified candidate for all upgrade checks.
-			pkg, err := filepath.Abs(".")
+			// -run selects tests only after compilation. Hide candidate Go
+			// sources in the initializer packages, then restore just the pinned
+			// dependencies and fixture helpers needed by the child.
+			root, err := filepath.Abs("../..")
 			if err != nil {
 				t.Fatal(err)
 			}
-			replacements := map[string]string{
-				filepath.Join(pkg, "asset_association_preflight.go"): "",
-			}
-			packageEntries, err := os.ReadDir(pkg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, entry := range packageEntries {
-				if name := entry.Name(); strings.HasSuffix(name, "_test.go") && name != "exact_source_history_integration_test.go" {
-					replacements[filepath.Join(pkg, name)] = ""
+			replacements := map[string]string{}
+			for _, pkg := range []string{"internal/database", "internal/customfields", "internal/services", "internal/vocabulary"} {
+				entries, err := os.ReadDir(filepath.Join(root, pkg))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, entry := range entries {
+					path := filepath.Join(pkg, entry.Name())
+					if strings.HasSuffix(path, ".go") && path != "internal/database/exact_source_history_integration_test.go" {
+						replacements[filepath.Join(root, path)] = ""
+					}
 				}
 			}
 			for _, path := range []string{
+				"internal/database/database.go",
+				"internal/database/embeds.go",
 				"internal/database/workflow_preflight.go",
 				"internal/database/asset_identity_preflight.go",
 				"internal/database/vocabulary_preflight.go",
+				"internal/vocabulary/name.go",
+				"internal/services/lineitem.go",
 				"internal/customfields/preflight.go",
 				"internal/customfields/values.go",
 				"internal/customfields/catalog.go",
@@ -201,10 +212,6 @@ func TestExactSourceInstalledHistories(t *testing.T) {
 				"internal/database/workflow_preflight_test.go",
 			} {
 				old := historyGit(t, "show", pin+":"+path)
-				current, err := filepath.Abs(filepath.Join("../..", path))
-				if err != nil {
-					t.Fatal(err)
-				}
 				replacement := filepath.Join(dir, "source", path)
 				if err := os.MkdirAll(filepath.Dir(replacement), 0700); err != nil {
 					t.Fatal(err)
@@ -212,20 +219,9 @@ func TestExactSourceInstalledHistories(t *testing.T) {
 				if err := os.WriteFile(replacement, old, 0600); err != nil {
 					t.Fatal(err)
 				}
-				replacements[current] = replacement
+				replacements[filepath.Join(root, path)] = replacement
 				t.Logf("historical initializer dependency %s sha256=%x", path, sha256.Sum256(old))
 			}
-			original := historyGit(t, "show", pin+":internal/database/database.go")
-			t.Logf("database.go sha256=%x", sha256.Sum256(original))
-			replacement := filepath.Join(dir, "database.go")
-			if err := os.WriteFile(replacement, original, 0600); err != nil {
-				t.Fatal(err)
-			}
-			current, err := filepath.Abs("database.go")
-			if err != nil {
-				t.Fatal(err)
-			}
-			replacements[current] = replacement
 			overlay, _ := json.Marshal(map[string]any{"Replace": replacements})
 			overlayPath := filepath.Join(dir, "overlay.json")
 			if err := os.WriteFile(overlayPath, overlay, 0600); err != nil {
@@ -289,7 +285,7 @@ func TestExactSourceInstalledHistories(t *testing.T) {
 				LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$`); err != nil {
 				t.Fatal(err)
 			}
-			if err := db.CheckMigrationSource(ctx); err == nil || !strings.Contains(err.Error(), "operational_field_activity()") {
+			if err := candidate.CheckMigrationSource(ctx); err == nil || !strings.Contains(err.Error(), "operational_field_activity()") {
 				t.Fatalf("accepted inconsistent physical baseline for interior 074 gap: %v", err)
 			}
 			if _, err := db.Pool.Exec(ctx, `DROP FUNCTION operational_field_activity()`); err != nil {
@@ -297,7 +293,7 @@ func TestExactSourceInstalledHistories(t *testing.T) {
 			}
 			var firstLedger string
 			for pass := 0; pass < 2; pass++ {
-				if err := db.CheckMigrationSource(ctx); err != nil {
+				if err := candidate.CheckMigrationSource(ctx); err != nil {
 					t.Fatalf("candidate preflight rejected exact historical ledger: %v", err)
 				}
 				if err := db.Migrate(ctx, MigrationFS()); err != nil {

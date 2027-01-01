@@ -29,10 +29,18 @@ Before/after facts, actor identity and acceptance time are retained atomically.
 New writers continue to reject overlap while review is pending; they never trim,
 split, backfill GPS, fabricate an end, or convert Job time to standalone time.
 
-The previously installed053 sole-active migration still stops upgrades with
-ambiguous multiple active entries. Do not bypass it or restore the old inferred
-clock-out behavior. Preserve the database and obtain explicit source-record and
-Product Administrator review of that earlier cutover before proceeding.
+From `018_time_entries` until `053_active_time_entry_invariant` is installed,
+source inspection and the migration runner stop an upgrade if any user has
+more than one entry with no clock-out. The check includes manual entries,
+standalone time and links to archived Jobs. It runs before pending migrations,
+again under the `042` settlement locks before tenancy backfill, and finally
+under `053`'s own lock. Keep writers stopped throughout the upgrade.
+
+Preserve the database and have the Product Administrator review the original
+records before any repair or retry. A later clock-in does not establish an end
+time. The check never closes an entry or changes a Job link. After `053` the
+installed unique index enforces the rule; `085_time_entry_history` updates it
+to exclude Voids.
 
 Void ends the active effect without filling a missing clock-out. It is terminal,
 retains recorded GPS, and is excluded from active clocks and ordinary lists.

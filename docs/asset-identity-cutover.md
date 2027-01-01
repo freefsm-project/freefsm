@@ -55,7 +55,12 @@ restart-idempotent and does not consume a review file again.
    }
    ```
 
-   Keep the exported `snapshot`. Preserve known unique Numbers and known classes.
+   Supply one UTF-8 JSON object. Use exactly the exported top-level fields and
+   the three fields shown above in each resolution, with the same spelling and
+   case. Duplicate keys anywhere, including escaped duplicates, reject the file.
+   Keep `snapshot` and `evidence` unchanged. Reformatting is fine; preserve
+   case-sensitive evidence keys, exact numeric IDs and explicit `null` values.
+   Preserve known unique Numbers and known classes.
    Supply explicit decisions for missing/duplicate Numbers and unknown classes;
    a Customer link alone is not evidence of Customer ownership. No default class
    is inferred. Current Customer/Location references and Job links are retained;

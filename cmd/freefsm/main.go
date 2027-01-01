@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -310,12 +311,18 @@ func run(ctx context.Context, phase *processPhase) (result error) {
 	for _, warning := range integrationWarnings {
 		slog.Warn("integration preflight", "review", warning)
 	}
-	if err := db.CheckMigrationSource(ctx); err != nil {
+	source, err := db.InspectMigrationSource(ctx)
+	if err != nil {
 		return err
 	}
 	if upgradeAction != "" {
 		// Keep admission closed until a separate successful migration/startup.
 		return runUpgradeReview(ctx, db, upgradeAction, os.Stdin, os.Stdout)
+	}
+	if source.NeedsFileCheck() {
+		if err := startup.CheckMigrationFiles(ctx, source.HasInvoiceLogo); err != nil {
+			return fmt.Errorf("pre-migration upload verification: %w", err)
+		}
 	}
 	phase.set("migration")
 	if err := db.Migrate(ctx, database.MigrationFS()); err != nil {

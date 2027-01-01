@@ -90,10 +90,27 @@ storage, key destruction and its operation-specific synchronization protocol.
 `session_upgrade_inventory` is immutable and contains no bearer material. It
 preserves the recorded session ID, user, type, issue/use/expiry/revocation times
 and upgrade disposition. Before migration 052 runs on an older installation,
-the migration runner captures the genuinely absent type and last-use fields as
-NULL. It does not retrospectively label them as recorded browser activity.
+the migration runner checks existing inventory for conflicts before applying
+earlier pending migrations. At 052 it locks sessions and inventory through
+commit, waits for outstanding writers and captures the original session ID,
+user ID, issue time and expiry. Type, last use and revocation remain NULL
+with disposition `review-required`. The browser default and issue-time
+backfill provide no evidence of activity.
+
+The runner accepts matching evidence and inserts missing rows. It checks the
+inventory and a streamed fingerprint of the original facts in session ID order
+before the backfill and again before commit. Migration 052 needs no temporary
+table privilege. If row security would filter sessions or inventory, the
+upgrade stops; use a migration role with full visibility. A conflict stops the
+upgrade without overwriting evidence. If discovered under lock, 052 rolls
+back; earlier committed checkpoints remain in place. Stop writers and compare
+the affected records with a verified source backup before retrying. Never
+infer missing facts from defaults or change a checkpoint to bypass review.
+
 For installations where 052 already ran, the inventory preserves the existing
 recorded fields and flags recognizable pre-052 issue-time backfills for review.
+Retries do not compare that historical snapshot to later mobile renewals or
+revocations.
 
 Unknown classification/timing, inconsistent timing or an overlong deadline is
 `review-required`. Such an old session cannot authenticate or commit an action;

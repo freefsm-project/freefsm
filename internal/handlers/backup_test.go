@@ -24,6 +24,30 @@ func backupTestActivityHandler(client *ent.Client) *ActivityHandler {
 	return NewActivityHandler(services.NewActivityService(client, objectref.NewEntDirectory(client)), services.NewActivityResolver(client), nil, nil)
 }
 
+func TestBackupShutdownDuringRefreshRejectsBeforeAuth(t *testing.T) {
+	c, err := instancecontrol.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrapBackupAdapter(t, c)
+	lifetime, stop := context.WithCancel(context.Background())
+	defer stop()
+	h := &BackupHandler{control: c, refresh: func() error {
+		stop()
+		return nil
+	}}
+	routes := h.controlRoutes(func(next http.Handler) http.Handler {
+		t.Fatal("backup authentication reached after shutdown")
+		return next
+	})
+	req := httptest.NewRequest(http.MethodPost, "/settings/backup/create", nil).WithContext(lifetime)
+	w := httptest.NewRecorder()
+	routes.ServeHTTP(w, req)
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "5" || w.Body.String() != "Service stopping\n" {
+		t.Fatalf("shutdown response: %d %v %q", w.Code, w.Header(), w.Body.String())
+	}
+}
+
 func TestBackupActivityRouteIsCompanyScopedAndAdminOnly(t *testing.T) {
 	c, err := instancecontrol.New(t.TempDir())
 	if err != nil {

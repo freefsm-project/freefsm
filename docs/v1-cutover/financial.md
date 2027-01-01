@@ -53,7 +53,13 @@ relative to `internal/` unless stated otherwise.
    exactly one literal Draft per document workflow.
 4. Run the application migrator (`-migrate` or startup) under maintenance.
    `materializeLegacyTenancy` and `preflightSettlement` stage per-Invoice
-   totals and ordinal payments in the 042 transaction. Reject ambiguous
+   totals and ordinal payments in the 042 transaction. While 042 is pending,
+   source inspection and direct migration reject any visible relation named
+   `settlement_migration_invoice_totals` or `settlement_migration_payments`.
+   Both staging tables are created and dropped within that transaction;
+   rollback removes new staging tables. Preserve any existing relation and
+   verify ownership and contents before resolving the conflict and retrying.
+   Never truncate or drop it as retry cleanup. Reject ambiguous
    company/Customer, invalid amounts, dates/timezone, methods, duplicate
    identities, mismatched actors and unsupported data. Preserve recorded
    UUIDs; otherwise use deterministic Invoice/ordinal keys with original
@@ -61,6 +67,36 @@ relative to `internal/` unless stated otherwise.
    unknown. Allocate by received date then array ordinal up to remaining due;
    excess alone creates source Credit. Staging is removed with the JSON
    column. No dual reader, dual writer or background reconciliation period.
+
+   For pending 042, `invoices.payments` must be an array of objects with
+   exact, case-sensitive keys. Require `amount` (positive JSON number in
+   major units, exactly representable in cents), `method` (`cash`, `check`,
+   `credit_card`, `transfer` or `other`) and `date` (valid `YYYY-MM-DD`
+   calendar date with a nonzero year).
+   Optional `id`, `reference` and `notes` must be strings. `actor_id` is a
+   JSON integer and `created_at` an RFC 3339 string; either may be absent or
+   null independently. Entry times require a nonzero year and `Z` or an
+   offset within ±15:59. Fractional seconds use a decimal point; only zeros
+   may follow the sixth digit so PostgreSQL preserves the exact instant.
+   Invalid dates and times block staging without echoing their values.
+   Unknown keys, case variants, duplicate keys visible
+   to the decoder and quoted amounts block migration. PostgreSQL JSONB
+   already collapses identical keys before preflight. Evidence retains the
+   stored JSONB object, including explicit nulls.
+
+   For **pending 042 only**, `database/settlement_reconciliation.go` derives
+   expected records from the locked Invoices and canonical staging rows before
+   SQL drops them. It checks every Invoice's identity, ownership, archive time
+   and projection, and each Payment's identity, terms, nullable provenance,
+   source JSONB, review issues, capture time, allocation and source Credit.
+   Cumulative receipts in date/ordinal order determine the excess on each
+   receipt independently. No applications, refunds or reversals should exist.
+   PostgreSQL sorts SHA-256 row hashes; Go streams them into a transaction-local
+   fingerprint on each side. A discrepancy after deferred constraints fire
+   rolls back the entire 042 checkpoint. Preserve the source and investigate
+   before retrying. This check cannot certify an already-installed 042 or
+   replace the broader before/after comparison below.
+
 5. Before admission compare identity sets and values, not just counts:
    each `invoice_payments` amount = `payment_invoice_allocations` +
    `customer_credits.original_amount_cents` (absent component zero).
@@ -223,6 +259,10 @@ post-044 repair is included.
   through 041 tenancy, money, provenance and rollback; 043 ownership and
   pre-044 references/constraints. Isolated migration slices are not a
   production full-manifest rehearsal.
+* `database/settlement_reconciliation{,_integration}_test.go`: synthetic
+  fingerprint cases and a disposable archived Invoice fixture for changed
+  payment fields, explicit nulls, equal-date ordering, excess Credit, rollback
+  and retry. Execution and full-chain qualification remain outstanding.
 * `database/workflow_settlement_preflight_test.go`: shared `DB.Migrate`
   boundary for startup and `-migrate`, renamed status with legacy JSON,
   normalized Payment and application-only target; repeated refusal preserves

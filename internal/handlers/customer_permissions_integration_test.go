@@ -25,6 +25,7 @@ import (
 	"github.com/freefsm-project/freefsm/internal/ent/customer"
 	"github.com/freefsm-project/freefsm/internal/middleware"
 	"github.com/freefsm-project/freefsm/internal/services"
+	"github.com/freefsm-project/freefsm/internal/testutil"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -107,7 +108,13 @@ func permissionHTTPFixtureDatabase(t *testing.T, dsn, schema string, migrations 
 		}
 		migrations = old
 	}
-	if err := (&database.DB{Pool: pool}).Migrate(ctx, migrations); err != nil {
+	db := &database.DB{Pool: pool}
+	if source, ok := migrations.(testutil.HistoricalSettlementSource); ok {
+		err = source.Install(ctx, pool, db.Migrate)
+	} else {
+		err = db.Migrate(ctx, migrations)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	raw := stdlib.OpenDB(*poolConfig.ConnConfig)

@@ -433,13 +433,14 @@ func (j *job) verifyStagedData(ctx context.Context) error {
 	if digest != j.dataDigest {
 		return engineFailure(FailureArchiveIntegrity, "staged database data changed after review")
 	}
-	return j.verifyFilesAt(ctx, filepath.Join(j.dir, "uploads"))
+	_, err = j.verifiedFilesAt(ctx, filepath.Join(j.dir, "uploads"))
+	return err
 }
 
-func (j *job) verifyFilesAt(ctx context.Context, root string) error {
+func (j *job) verifiedFilesAt(ctx context.Context, root string) ([]payload, error) {
 	files, err := inventory(ctx, root)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	expected := make(map[string]payload, len(j.manifest.Payloads))
 	for _, item := range j.manifest.Payloads {
@@ -448,13 +449,13 @@ func (j *job) verifyFilesAt(ctx context.Context, root string) error {
 		}
 	}
 	if len(files) != len(expected) {
-		return engineFailure(FailureArchiveIntegrity, "staged file inventory changed after review")
+		return nil, engineFailure(FailureArchiveIntegrity, "staged file inventory changed after review")
 	}
 	for _, item := range files {
 		item.Name = "uploads/" + item.Name
 		if expected[item.Name] != item {
-			return engineFailure(FailureArchiveIntegrity, "staged file changed after review")
+			return nil, engineFailure(FailureArchiveIntegrity, "staged file changed after review")
 		}
 	}
-	return nil
+	return files, nil
 }
