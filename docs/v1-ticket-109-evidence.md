@@ -1,8 +1,11 @@
 # #109 — direct upgrades, rollback and bounded shutdown
 
-**Open at `5ac2da6`.** [Issue #109](https://github.com/freefsm-project/freefsm/issues/109) covers OPS-03, OPS-04, BAK-03, AUTH-05 and TEST-05 of [#18](https://github.com/freefsm-project/freefsm/issues/18).
+**2027-01-01 · `3d8672b`: [acceptance matrix and outstanding evidence](v1-cutover/acceptance.md).**
+[Issue #109](https://github.com/freefsm-project/freefsm/issues/109) covers OPS-03, OPS-04, BAK-03, AUTH-05 and TEST-05 of [#18](https://github.com/freefsm-project/freefsm/issues/18).
 
-See the [proposed serial qualification plan for #109 with #111 preservation gates](v1-cutover/qualification.md). Qualification remains paused.
+The [native fixture receipts](v1-cutover/fixtures.md#native-fixture-receipts)
+cover AC 1–4 and 10 under the [serial qualification protocol](v1-cutover/qualification.md).
+Earlier results and open items below apply only to their named builds.
 
 ## Working tree — 2026-12-30
 
@@ -19,7 +22,7 @@ review, file paths, backup activity metadata and actor resolution, backup
 shutdown and migration locks.
 
 These nonhistorical checks used no live database. Live restore grant validation
-and SQL-backed checks remain unexecuted. `make test`, historical upgrades,
+and SQL-backed checks were outside this run. `make test`, historical upgrades,
 native targets, fault injection and qualification were not run.
 
 <details>
@@ -150,13 +153,13 @@ The 23-tag trials below record earlier work. Direct upgrades from versions befor
 [Phase 3 working changes](v1-cutover/fixtures.md#phase-3-working-changes)
 on `5ac2da6` passed 25 distinct focused roots without skips and `go vet` for
 `internal/database`. These nonhistorical checks did not exercise the full
-executable, native targets or startup parity. The synthetic v0.5.7 → v0.7.0
-predecessor remains an unexecuted fixture design. Qualification remains paused.
+executable, native targets or startup parity. See the later
+[v0.5.7 → v0.7.0 results](v1-cutover/fixtures.md#installations-upgraded-to-v070).
 
 ## Phase 4 working changes
 
 **`5ac2da6` plus working edits: 34 distinct nonhistorical focused roots passed
-without skips. Phase 5 remains paused.** Earlier results retain their original
+without skips.** Earlier results retain their original
 build and fixture boundaries. Contraction and release remain blocked.
 
 * [Service shutdown](../cmd/freefsm/lifecycle.go) treats cancellation as clean
@@ -217,8 +220,7 @@ GOMAXPROCS=1 GOMEMLIMIT=750MiB GOPROXY=off timeout 120 go vet -p=1 ./cmd/freefsm
 
 Phase 4 did not run `make lint`, `make test`, native targets, the full
 executable, historical fixtures, live SMTP, destructive recovery or service
-manager trials. The [synthetic predecessor](v1-cutover/fixtures.md#installed-sources)
-remains unexecuted. Startup parity and operational qualification remain open.
+manager trials.
 
 ## Integration and ticket builds
 
@@ -246,7 +248,7 @@ remains unexecuted. Startup parity and operational qualification remain open.
 * [Synthetic 043 cutover](https://github.com/freefsm-project/freefsm/issues/111#issuecomment-8041567801): ten roots and 24 subtests passed without skips, including all eight `TestReviewedWorkflowMigrationModes` subtests. In both modes after activation and again after restart, the reader with File Download received the exact inherited Invoice File bytes (200); the original uploader without it received 403. Decisions apply only to this fixture.
 * [Published RC1 → integration → RC1](https://github.com/freefsm-project/freefsm/issues/109#issuecomment-8043209265) passed one root and four subtests without skips: stopped dump and file/state copies, explicit rerun, startup, authenticated Customer reads, candidate-only write and independent cold rollback. File sentinel only; encrypted product restore, down migration and mixed versions were outside scope.
 
-**Still open:** authenticated cutover and File reads, full parity and rollback for supported sources, forced and deadline service-manager outcomes, and interrupted restore recovery before migrations, workers and access even with unsupported build metadata. Unsigned inputs and missing embedded VCS revisions limit provenance. Contraction and release remain blocked.
+**Open at `2f1a0f4`:** authenticated cutover and File reads, full parity and rollback for supported sources, forced and deadline service-manager outcomes, and interrupted restore recovery before migrations, workers and access even with unsupported build metadata. Unsigned inputs and missing embedded VCS revisions limit provenance. Contraction and release remain blocked.
 
 ### Earlier host integration
 

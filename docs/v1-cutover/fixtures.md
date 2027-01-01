@@ -19,9 +19,104 @@ version; v0.6.0 and v0.7.0 share frontier 053. One aggregate profile was
 accepted for synthetic fixture design. Neither installation nor its File bytes
 were independently verified. No further beta inventory is needed.
 
+## Native fixture receipts
+
+**2027-01-01 · `3d8672b` · #109 AC 1–4 and 10.** See the
+[#109 and #111 acceptance matrix](acceptance.md) for dispositions and host
+results. The development executables were unchanged from the third freeze
+through the fifth; these foreground checks did not use the revised FreeBSD
+service script. Receipt IDs below are the first 12 hex digits of each receipt's
+SHA-256, in Debian 13 / FreeBSD 14.5 order (amd64, PostgreSQL 16.16).
+Only completed cases with clear guards, verified originals and clean closeout
+are counted. No earlier stable v1 release appeared in the release inventory.
+
+### Fresh v0.7.0
+
+`8176b7eccf51` / `dbd051f2aa80`: each OS used its own populated `4d0a97ee`
+source. Independent cold copies ran `-migrate` twice and ordinary startup
+twice. All four exits per OS were 0. The 55 inherited ledger entries and
+times survived expansion to 173. Each repeat matched its first schema,
+rows, sequences and uploads exactly. Across modes within each OS, 148 tables
+(823 rows), 56 sequences, schema and uploads agreed after checking generated
+values against their source relationships and time windows. Only the outer
+maintenance transition rotated on repeat; the generation and bootstrap
+binding persisted. Earlier Debian comparisons stopped on that transition
+and on independent parent revisions. The completed cases checked each
+revision against its typed parent. Raw schema digests from these two OS
+runs differed; portable schema comparisons passed on the separate access
+copies below.
+
+* Historical handlers accepted a multipart File upload. Convert → Revert →
+  Convert retained its identity, uploader, bytes and final Invoice parent.
+  The Estimate and Invoice 73001 stayed hidden; 73002 remained active,
+  next number 73003. Of $100, $25 remained allocated and $75 due. The queued
+  Delivery retained one event, zero attempts and an unknown sender. Four
+  historical operation keys remained reserved with unknown client. No SMTP
+  acceptance, PDF rendering or legacy request replay was tested.
+* Authorization stayed pending without nonprotected grants. On separate
+  copies (`0713d5ea7610` / `ad3c4bf8dd37`), three account decisions via HTTP
+  forms yielded the same results in both modes and after restart: two Invoice
+  viewers shared a legacy label, but only the reader with File Download
+  received the exact bytes (200); the uploader received 403. The old worker
+  attempted Delivery after cold rollback with SMTP unconfigured.
+* Conversion hiding differs from archiving. The host
+  `TestTaggedArchiveAndConversionUpgrade` passed separately. The historical
+  `rich-v2` refusal below remains unresolved; neither case demonstrates
+  native archive migration on this combined source.
+
+### Installations upgraded to v0.7.0
+
+* **Matching** (`5954c905763a` / `0ae6732bf653`): v0.5.7 → v0.7.0 grew
+  the ledger from 53 to 55. Each copy refused first for Asset association,
+  then identity. Fresh reviews allowed both modes and repeats to reach 173
+  with authorization pending. Independent HTTP activation
+  (`5ad1bfefc8b8` / `5530bcd524ab`) covered four decisions, disabled and
+  forced-change restrictions, fresh logins and File denials after restart.
+  Fresh pairings (`afa9739b9021` / `e4438ec61245`) synced all 27 Jobs and
+  downloaded two linked Invoice Files exactly in both modes before and after
+  restart. The limited account received 403 on Jobs and sync and 404 on
+  detail. These checks exclude rendered native browsers and old client queues.
+* **Primary** (`e863687eed76` / `dd77c1b3fd37`): independent copies stopped
+  at 109 entries before `076_job_dispatch`. Authenticated offline activation
+  covered all four accounts. Review of Job 1's ordered assignments and
+  verification of the latest maintenance audit and transaction binding
+  preceded resume and repeat to 173 in both modes. This continuation leaves
+  the unapproved refusal below intact. No rollback or audit fault was
+  exercised on these copies.
+
+### Published RC1
+
+`1efc93f8edaf` / `e74dbb6b16b2`: 170 → 173, stable repeated explicit and
+startup schema, rows and sequences, linked Customer File and candidate
+writes retained on restart. A separate cold RC1 destination allowed prior
+login and download without the candidate marker. This foreground regression
+excludes a service swap and encrypted product restore.
+
+### Preflight and interruption
+
+Each cell lists **explicit / startup** receipt IDs for an independent
+synthetic source through 124 (168 entries). The first four cases exited 1
+without advancing the ledger. The last two retained 125 (169 entries),
+rolled back the incomplete 126 step and reached 173 on recovery. Captured
+facts survived all 24 cases. The worker probe stayed unused before recovery
+and fired afterward in all four signal cases. SIGTERM at the migration
+barrier yielded explicit exit 1 and startup exit 0. These observations
+cover migration interruption only; destructive restore has a separate gate.
+
+| Condition | Debian | FreeBSD |
+|---|---|---|
+| Ledger lacks uniqueness | `c3741b6ce8da` / `f165aa85f77a` | `b80d846f4fb1` / `111ffa63a205` |
+| Missing CREATE privilege | `a2fdb983a9b3` / `42595b481bda` | `7264a5799c65` / `ee6894ad95a8` |
+| Missing key | `d57f3714f46d` / `7d025225ca3f` | `26db732d4ff1` / `5bd213b012b8` |
+| Wrong key | `547893d13acc` / `37d51ca6da62` | `ac653a9eeda7` / `ff15f1abdc9c` |
+| Ledger write failure | `3a0fe96ee8ac` / `280ac58f5ed9` | `7be4d047e242` / `760e9c5550b8` |
+| SIGTERM | `528215f81425` / `6d75df8bb539` | `cd04f1a93f91` / `deb19a6d40fd` |
+
+## Host fixture and earlier evidence
+
 ### Phase 1: synthetic v0.5.7 → v0.7.0 predecessor
 
-**Unexecuted fixture design; both outcomes pending.** [`TestHistoricalPredecessorUpgrade`](../../cmd/freefsm/historical_predecessor_installation_test.go)
+**Both variants passed in the `3d8672b` host suite.** [`TestHistoricalPredecessorUpgrade`](../../cmd/freefsm/historical_predecessor_installation_test.go)
 uses v0.5.7 (`295598ff`) as a synthetic predecessor. It already includes
 workflow categories and leaves migrations 052 and 053 for the v0.7.0
 initializer (`4d0a97ee`). The test expects 53 ledger entries to become 55
@@ -82,7 +177,7 @@ GOMAXPROCS=1 GOMEMLIMIT=750MiB GOPROXY=off timeout 120 go test -p=1 -parallel=1 
 `runUpgradeReview` directly. Separate tests covered strict input, `run`
 rejecting a held service lock or combining review with `-migrate`, and
 admission checks before database routes. These runs did not exercise the
-full executable or native targets. Qualification remains paused.
+full executable or native targets.
 
 ### Phase 4 working changes
 
@@ -90,8 +185,7 @@ full executable or native targets. Qualification remains paused.
 cover 34 distinct nonhistorical roots on `5ac2da6` plus working edits, all
 passed without skips. Startup checks covered recovery before TCP bind and
 refusal of a malformed journal under unsupported build metadata. Destructive
-recovery, historical upgrades and service manager outcomes remain unqualified.
-Phase 5 remains paused.
+recovery, historical upgrades and service manager outcomes were outside Phase 4.
 
 Check [Asset association
 snapshots](ownership.md#asset-review-snapshots) for company changes and stale
@@ -308,10 +402,9 @@ rendering, authenticated access and SMTP.
 
 ## Next preservation checks
 
-* Combine the separately exercised conversion, ownership, nonzero settlement
-  and queued Delivery histories in one prior-product installation. Isolate
-  dispatch and verify authenticated File retrieval and operation recovery
-  under current grants after approved cutover.
+* For the [combined installation](#fresh-v070), distinguish preservation of
+  operation reservations from recovery under current grants. Check the
+  original receipts before attempting any further operation.
 * For qualification freeze exact source and candidate binaries, OS, PG,
   root/role and sanitized input manifests. Use newly provisioned synthetic
   installations with their own decisions. Never reuse a prior approval or
@@ -329,7 +422,6 @@ rendering, authenticated access and SMTP.
   mixed binaries or an older binary on upgraded data. Verify prior login,
   files, links, money and absence of candidate-only writes on a separate
   destination. Product archive restore has separate build/schema and
-  session/mail rules. Exact-candidate native parity for supported sources, full rollback,
-  destructive recovery ordering and release provenance remain open in
-  [#109](https://github.com/freefsm-project/freefsm/issues/109) and
-  [#112](https://github.com/freefsm-project/freefsm/issues/112).
+  session/mail rules. See [acceptance](acceptance.md) for rollback and
+  recovery limits and [#112](https://github.com/freefsm-project/freefsm/issues/112)
+  for native release qualification.

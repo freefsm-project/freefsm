@@ -32,9 +32,12 @@ Qualified `ONLY` operations exclude inherited rows. A missing, shadowed,
 extension-owned or unsupported expected table blocks 042; check the installed
 schema and migration connection's search path before retrying.
 
-`database/legacy_tenancy_test.go` compares the list to embedded DDL offline
-and uses disposable pre-042 schemas for private tables, inheritance, multiple
-companies and temporary shadows. These checks have not been run for this change.
+**2027-01-01 · `3d8672b`:** All three [legacy tenancy tests](../../internal/database/legacy_tenancy_test.go)
+passed in the [host suite](acceptance.md). `TestLegacyTenantTablesMatchThrough041`
+compared the list to embedded DDL offline. On disposable PostgreSQL 18.3
+pre-042 schemas, `TestLegacyTenancyExcludesPrivateTables` covered private
+tables, inheritance and multiple companies; `TestLegacyTenancyRejectsShadowTables`
+covered temporary shadows of `companies` and `items`.
 
 ### Asset review snapshots
 
@@ -83,7 +86,16 @@ the source intact and block cutover. No automatic remap, delete or grant.
 
 ### File preflight and remediation
 
-**Working changes; no database verification for this preflight.**
+**2027-01-01 · `3d8672b`:** The [host suite](acceptance.md) passed all seven
+`TestFileOwnership*` roots in [file_ownership_preflight_test.go](../../internal/database/file_ownership_preflight_test.go).
+`TestFileOwnershipInstalledSchema` used a query stub. Six PostgreSQL 18.3
+fixtures covered pre-settlement refusal, legacy tenancy, 043 backfill,
+conversion-hidden documents, recorded removers and Lease parents.
+`TestFileOwnershipRecordedRemover` rejected missing and cross-company
+removers without changing the captured ledger, Files, companies or Invoice
+evidence. Migration retained the original uploader, a distinct inactive
+same-company remover and the recorded removal.
+
 `database/file_ownership_preflight.go` checks installed Files from `025_files`
 onward. `DB.CheckMigrationSource` and `DB.Migrate` inspect the source before
 migration writes, including on a current ledger. This catches conflicts that
@@ -159,13 +171,12 @@ retiring it. No zero-consumer or full interrupted-upgrade claim here.
 
 ## Evidence to reproduce
 
-These are test locations, not execution results. Prefix fixtures use the
-repository migration tree, not a claim of a published historical binary.
+Unless a result is cited, these references describe test coverage only.
+Prefix fixtures use the repository migration tree and do not establish
+execution of a published historical binary.
 
-* `database/file_ownership_preflight_test.go` covers installed schema selection
-  and synthetic pre-042, pre-043, hidden-document and current Lease/removal
-  cases. Refusal checks compare ledger, companies, File and Invoice evidence.
-  These tests have not been run for this change.
+* [File preflight results](#file-preflight-and-remediation): all seven host
+  tests passed, including `TestFileOwnershipRecordedRemover`.
 * `database/file_ownership_migration_integration_test.go` and
   `file_publication_migration_integration_test.go` start through 046;
   `file_publication_client_migration_integration_test.go` checks attribution.

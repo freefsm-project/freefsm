@@ -145,7 +145,42 @@ post-044 repair is included.
 
 ## Consumer trace and retirement conditions
 
-### Phase 2 source review (`5ac2da6` plus working edits)
+### Registered routes and direct callers (`3d8672b`, AC5)
+
+Source scope: Go files under `internal/` and `cmd/`, excluding `scripts/`.
+The [authenticated router](../../internal/handlers/router.go) runs
+`bindAuthorization(authority)` after session authentication.
+[`authorization.WithActor`](../../internal/handlers/authorization.go)
+binds the service and actor before these handlers run:
+
+* `CustomerHandler.Delete` returns on both failure and success of
+  `ArchiveCustomer`. Only an unbound call continues to `CustomerSettlement`.
+  Its other non-test caller, `CustomerAvailableCredit` in `settlement/query.go`, has
+  no callers in scope. Only `handlers/settlement_test.go` calls
+  `customerFinancialSummary`, which reads `InvoiceSettlement`.
+* Invoice and Estimate download, preview and save return when
+  [documentPDFVersions](../../internal/handlers/pdf_versions.go) handles the
+  request; email does likewise for
+  [selectedPDFEmail](../../internal/handlers/selected_pdf_email.go). Both
+  return false **only** when `authorization.FromContext` finds no request.
+  Denial cannot fall through to legacy rendering. The three calls to
+  `invoicePDFDocument` with empty input (download, save, email) and its
+  direct `InvoiceSettlement` read are behind those branches.
+* `POST /invoices/{id}/payments` invokes `InvoiceHandler.RecordPayment` →
+  `RecordBoundedPayment`, which rejects a missing or mismatched actor before
+  `AcceptBoundedPayment`. Direct calls to **`settlement.Service.RecordPayment`**
+  occur only in tests under `settlement`, `conversion`, `statusflow` and
+  `handlers`, and the historical fixture `cmd/freefsm/testdata/v070_payment.go`.
+  `handlers/settlement.go` also declares it on an interface.
+
+The [configured host run](consumers.md#recorded-scope) passed
+`TestNavigationDetailIndependentSettlementHTTP`,
+`TestPDFArchiveIndependentGrantsAndExactSelectionHTTP` and
+`TestBoundedPaymentIndependentAssignedGrantHTTP`. These support the routed
+grant checks. The direct Role-based methods remain callable internally;
+this trace found no production route to those fallbacks.
+
+### Detail and reporting readers
 
 * `handlers/invoices.go` (`Show`) requests `GrantedInvoiceSettlement` only
   for the settlement facet. `settlement/query.go` checks the bound actor and
@@ -193,14 +228,10 @@ post-044 repair is included.
   `InvoiceSettlement` and `CustomerSettlement` use it directly; application,
   refund and reversal methods have no-request fallbacks. Direct fixture
   callers include `settlement/settlement_integration_test.go` and
-  `handlers/backup_history_integration_test.go`. `handlers/customers.go`
-  has a fallback archive read, `handlers/invoices.go` a fallback direct
-  PDF settlement read, and editor/destination fallbacks inspect Role.
-  Routed paths use authorization context, `GrantedInvoiceSettlement`,
-  `CustomerMasterSettlement`, version selection and separate office/bounded
-  commands. No routed Role bypass established by this trace. Require
-  denial tests for missing/changed authority, migrate fixture callers and
-  retire or isolate fallback entry points before certifying zero consumers.
+  `handlers/backup_history_integration_test.go`. Editor/destination fallbacks
+  also inspect Role. Preserve the distinction between bound and direct callers
+  above; migrate fixture callers and retire or isolate fallback entry points
+  before certifying zero consumers.
 * **Field API and synchronization:** `api/v1/{commercial,commercial_batch,
   operation_batches,conversion,pdf,delivery,payments}.go`,
   `authorization/{commercial_operations,commercial_sync,comment_sync,file_sync}.go`.
@@ -248,6 +279,10 @@ post-044 repair is included.
 
 ## Fixture evidence and outstanding proof
 
+**2027-01-01 update.** The [consumer index](consumers.md#recorded-scope)
+identifies the configured `3d8672b` host run. The following migration,
+reconciliation and Void checks passed there. Their fixture boundaries matter:
+
 * `cmd/freefsm/migration_installation_test.go` (repo root),
   `TestMigrationPreflightProtectsLegacyInvoicePayments`: v0.1.0 SQL
   `9b9a1e6267f581dcaf4d8e398956d88cc7e194c0`, 33 entries including the
@@ -262,7 +297,9 @@ post-044 repair is included.
 * `database/settlement_reconciliation{,_integration}_test.go`: synthetic
   fingerprint cases and a disposable archived Invoice fixture for changed
   payment fields, explicit nulls, equal-date ordering, excess Credit, rollback
-  and retry. Execution and full-chain qualification remain outstanding.
+  and retry. Both fingerprint tests and all five injected discrepancies in
+  `TestSettlement042ReconcilesBeforeCommit` passed. The successful retry
+  through 043 preserved three receipts and their allocation/Credit split.
 * `database/workflow_settlement_preflight_test.go`: shared `DB.Migrate`
   boundary for startup and `-migrate`, renamed status with legacy JSON,
   normalized Payment and application-only target; repeated refusal preserves
@@ -287,9 +324,21 @@ post-044 repair is included.
   credit_application_browser,pdf_browser_contract,delivery_history_browser}_test.go`;
   `handlers/{bounded_payment_backup,office_payment_backup,conversion_backup,
   pdf_backup_contract,delivery_backup,delivery_protected_backup}_test.go`.
-  Still require a populated full-chain comparison in both startup modes,
-  interruption around 042/044 and later checkpoints, repeat/replay and prior
-  binary rollback with matched files. Record source manifest, reviewed
-  exceptions and before/after reconciliation per installation. A missing
-  historical fact must stay unknown; a missing **required** mapping blocks
-  preflight, contraction and release.
+  The five listed browser and six backup test files passed in the host run,
+  including bounded Payment lost response, restored conversion receipts,
+  PDF bytes and Delivery retry history with local SMTP.
+
+**Native scope.** The earlier third qualification snapshot (manifest SHA-256
+`09616beecc30d438f99254cadc772eecee4b7e4b92eaf7ea8fe08ebbb6c64a2c`,
+same migration SQL) exercised populated v0.7.0 sources on Debian and FreeBSD,
+explicit and startup, 55→173 entries and stable repeats. Separate foreground
+cold rollback checks (receipt SHA-256 prefixes `0713d5ea7610` and
+`ad3c4bf8dd37`) verified the original
+Invoice, linked File and 10,000 total / 2,500 settled / 7,500 due in cents.
+Those installations already had normalized settlement. The later signal
+controls interrupted **126**. Neither scope demonstrates a populated
+[interruption between 042 and 044](consumers.md#settlement-maintenance-window).
+Record the surviving checkpoint and verify closed admission, resume and
+exact money and receipts across restart. Missing historical facts stay
+unknown; a missing **required** mapping blocks preflight, contraction and
+release.

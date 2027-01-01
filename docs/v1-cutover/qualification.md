@@ -1,6 +1,8 @@
-# Proposed serial qualification for #109 with #111 preservation gates
+# Serial qualification for #109 with #111 preservation gates
 
-**Paused. No execution or authorization.** This proposal maps the repository’s
+**2027-01-01 · `3d8672b`:** see [acceptance and remaining gaps](acceptance.md)
+and [completed native cases](fixtures.md#native-fixture-receipts). This
+protocol grants no permission to start or repeat a trial. It maps the
 [#109 AC groups and #18 requirements](../v1-ticket-109-evidence.md) to the
 [#111 preservation decisions](README.md). Earlier builds and focused checks
 cannot qualify the candidate. Contraction and release remain blocked.
@@ -14,15 +16,13 @@ cannot qualify the candidate. Contraction and release remain blocked.
   earlier versions, and every earlier supported v1 release. Retain published
   RC1 upgrade and rollback separately. Reaching v0.7.0 is a prerequisite
   outside the guarantee; no 23-tag direct-upgrade requirement.
-* The [synthetic v0.5.7 predecessor](fixtures.md#installed-sources) is unrun
-  and implies no beta history. After Asset association and identity reviews,
-  expect matching assignments to migrate and `primary` to stop before
-  `076_job_dispatch` with earlier commits intact. Both leave authorization
-  pending. Explicit migration and selected File bytes cannot establish
-  startup, activated access, upload/download or rollback. Preserve the
-  `primary` refusal as its own result. Plan a separate successful continuation
-  on an independent copy with fresh reviews bound to that source.
-* **Missing fixture:** require one populated, synthetic prior-product installation
+* The [synthetic v0.5.7 predecessor](fixtures.md#installations-upgraded-to-v070)
+  implies no beta history. Both host variants passed with authorization
+  pending after Asset reviews: matching assignments migrated and `primary`
+  stopped before `076_job_dispatch` with earlier commits intact. Preserve
+  that refusal separately from the authenticated native continuation on
+  independent copies with fresh reviews bound to each source.
+* [Fresh v0.7.0](fixtures.md#fresh-v070) supplied a synthetic installation
   combining ownership and real uploaded Files, conversion history, nonzero
   settlement with allocations and queued Delivery evidence. Separate cases
   cannot establish coexistence. Bind each review to the exact source snapshot,
@@ -93,6 +93,27 @@ resuming under maintenance. Keep ordinary traffic and workers closed throughout 
 | 5 / OPS-03, BAK-03 | After a candidate-only write, restore the previous binary and service definition with the entire compatible cold generation on a separate destination. Verify old login, links, money, File bytes and absence of that write. No down SQL or mixed generations. Keep compatible encrypted product restore and its session/mail policy distinct. |
 | 6–7 / OPS-04, TEST-05 | Witness concurrent request, upload, Delivery and background work. Time first signal to exit (30 s including diagnostics) separately from manager stop (35 s allowance). Verify admission and claims stop, acknowledged writes survive and interrupted work recovers. Distinguish clean 0, exhaustion 124, second INT/TERM 130/143 and hard kill. Capture application, service supervisor and systemd/rc.d timings and exits independently of foreground controls. Earlier FreeBSD supervisor exit 1 accompanied application and manager exits 0. Delivery retry cannot establish SMTP acceptance. |
 | 8 / BAK-03, OPS-03, OPS-04 | At witnessed migration and destructive restore barriers, verify failed-step rollback, retained checkpoints and descendant fencing. Require journal recovery even when unsupported build metadata disables backups. Witness recovery, pending migrations, policy import, verification and activity replay before listening or worker claims. Observe a real claim afterward, verify restored database and File bytes and check stable restart. Listener sampling alone cannot prove worker ordering. |
+
+### AC 8: destructive restore prerequisites
+
+**2027-01-01 · `3d8672b` · [Blocked](acceptance.md).** The host suite passed
+`TestForkedRestoreToolCannotOverlapRestart`, `TestRestoreActivitySIGKILLReplay`,
+`TestStartupRecoveryBeforeTCPBind` and
+`TestUnsupportedExecutableRecoversInterruptedRestoreBeforeMigration`.
+The native recovery fixture for unsupported build metadata was never packaged
+or run. Require separate approved, pinned kits for Debian and FreeBSD.
+
+Before either trial, resolve these risks identified by static review:
+
+* Terminal status can precede [operation lock release](../../internal/backup/resolution_contract.md).
+  Require evidence of release before the next operation.
+* Account for the [production Activity sink's 15-second timeout](../../internal/services/backup_activity.go).
+  A timeout cannot establish the intended interruption point.
+* Require distinct staged and pre-restore destination File bytes with independent
+  hashes. After rollback, verify the destination bytes and matching database record.
+* Supplement listener samples with startup ordering evidence and checks inside
+  a real worker claim transaction. Verify recovery, migration, policy import
+  and Activity replay precede access and claims.
 
 ## Stop and record
 

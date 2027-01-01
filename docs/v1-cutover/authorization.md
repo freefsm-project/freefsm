@@ -1,6 +1,6 @@
 # Authorization cutover ledger (#111)
 
-**Contraction blocked.** Baseline `28d2b88`; #18 GOV-01, AUTH-01–05,
+**Contraction blocked.** Original baseline `28d2b88`; #18 GOV-01, AUTH-01–05,
 API-01/02/06, OPS-03, TEST-01/02. Migration names below refer to
 `internal/database/migrations/*.up.sql`. A migration in the source tree is
 not evidence that a particular installation ran it or approved its mappings.
@@ -47,7 +47,7 @@ approve mappings or repair grants. Invalid nonprotected sets remain available
 for explicit review. See `authorization_grants_preflight_test.go` and
 `authorization_grants_preflight_integration_test.go` in `internal/database/`.
 
-### Phase 3 working changes: offline activation
+### Phase 3: offline activation
 
 At the [exact checkpoint before `076_job_dispatch`](batches.md#dispatch-review-before-startup),
 keep ordinary traffic and workers stopped. If authorization is pending, an
@@ -105,7 +105,7 @@ The production router tests use migrated PostgreSQL, real sessions and HTML.
 
 | Former gate | Replacement | Regression evidence in `handlers/` |
 | --- | --- | --- |
-| Legacy labels on Item and User Activity widgets | Item reads use `ActivityTarget` and the operational Activity projection. User widgets and exact User history require a current same-company account, protected Administrator and sealed, audited `audit.view`. Refresh and View All keep the exact filter. Tag and Asset configuration viewers retain their recent Activity feeds; only protected Administrators receive links to sealed history. | `TestActivityWidgetsRequireBoundAuthorityForItemsAndUsers`, `TestActivityWidgetDestinations`, `TestActivityWidgetAuthorityHTTP` (source coverage; execution pending). |
+| Legacy labels on Item and User Activity widgets | Item reads use `ActivityTarget` and the operational Activity projection. User widgets and exact User history require a current same-company account, protected Administrator and sealed, audited `audit.view`. Refresh and View All keep the exact filter. Tag and Asset configuration viewers retain their recent Activity feeds; only protected Administrators receive links to sealed history. | `TestActivityWidgetsRequireBoundAuthorityForItemsAndUsers`, `TestActivityWidgetDestinations`, `TestActivityWidgetAuthorityHTTP` passed on the host at `3d8672b`. |
 | Viewer labels for administrative history links and conversion lineage | `activity.go:ListAll` retains protected Administrator and sealed `audit.view` checks. Current grants resolve live links and explicitly authorized conversion lineage. General history keeps events even when targets are gone. | `TestAdministrativeHistoryIgnoresLegacyRoleHTTP` covers `tech` and `dispatcher` labels, hidden source history, live Invoice links and denial after reassignment. |
 | Legacy labels on Estimate conversion and Invoice reversion detail controls | Bound `ConversionEligibility` and `RevertEligibility` in `conversion/conversion.go` use `ParentAccess`: conversion requires both `estimate.convert` and `invoice.create` on the Estimate; reversion requires `invoice.revert` on the Invoice. Unbound callers retain the `authorizeDocument` fallback. | `TestConversionDetailControlsIgnoreLegacyRoleHTTP` covers `tech` and `dispatcher` labels and independent Invoice Create authority. |
 | `DispatcherOrAdmin` on Customer Project options and Invoice preparation | Customer visibility plus Project View A with bounded collection reads, or Invoice Create A with existing independent pricing and selected-Customer checks. | `TestProjectOptionsIgnoreLegacyRoleHTTP`, `TestCustomerInvoiceEditorIgnoresLegacyRoleHTTP` use identical grants with `tech` and `dispatcher`, then remove authority. |
@@ -144,6 +144,57 @@ or session routes. It preserves runtime behavior and adds regression coverage.
   fields. Keep the unbound legacy user adapter and the earlier consumer inventory
   pending caller review. The `api/v1/time_entries.go:mutationActor` label copy
   still has no call site in the API package.
+
+## Reviewed authority evidence — 2027-01-01
+
+Candidate `3d8672b` (development builds). Pairs below are receipt SHA-256 prefixes in
+Debian 13 / FreeBSD 14.5 order, PostgreSQL 16.16. The pending state in
+[fixtures](fixtures.md) precedes the following **separate continuations**.
+
+* Matching assignments (`5ad1bfefc8b8` / `5530bcd524ab`): in both migration
+  modes, authenticated HTTP forms recorded four approvals and one activation.
+  Of two frozen legacy approvers, one became protected Administrator and one
+  received No permissions. The other decisions were No permissions and
+  Technician with no grants. Role IDs `1,4,4,3` and reviews survived restart.
+  Fresh logins confirmed protected review 200, legacy-only review 403, disabled
+  denial, forced change, two exact downloads and two uploader denials.
+  These fixture decisions supply no general mapping from a label.
+* `primary` (`e863687eed76` / `dd77c1b3fd37`): offline approval of four
+  accounts at 109 entries, separate ordered assignment review and maintenance
+  audit binding preceded resumption and repeat to 173 in both modes.
+* Fresh v0.7.0 (`f7a0cf9f3468` / `71edc4915127`): three approvals, exact
+  limited grants, two Invoice viewers, File reader 200 and uploader 403.
+  In both modes a real Customer create with injected audit failure returned
+  409; revocation during an observed lock wait returned 403. Neither left a
+  Customer or success audit; two receipts remained unknown. The 303 control
+  retained one Customer, audit and receipt across restart. Temporary grants
+  and the failure trigger were database instrumentation.
+
+Host PostgreSQL 18.3 passes (suite events SHA-256
+`d8285cbaa2e6cb6243c02473c2133833434387e5bcb8faab2a7a3cec1021c6cc`):
+
+* `TestReviewedUpgradeBlocksUnresolvedMappingsAndPreservesFacts`,
+  `TestApprovalRejectsGrantsChangedAfterDisplayedReview`,
+  `TestInstalledAuthorizationGrantRefusal` and `TestProtectedCatalogAndFreshDefaults`
+  cover unresolved or stale review, installed protection and fresh defaults.
+  Keep nonprotected upgrades separate from bootstrap defaults.
+* `TestNavigationEffectiveGrantsAndRenameHTTP` compared identical navigation
+  across two legacy labels and after Role renames with A/J/C/O/U grants.
+  `TestCustomerGrantsRequireCompatibleViewAndSurviveRename` rejected incompatible
+  narrowing. `TestBearerIdentityLabelIndependentOfCurrentGrantsHTTP` compared
+  capabilities across labels and reassignment. Navigation alone proves no
+  record access; see [selected-link and field checks](field-api.md).
+* `TestProtectedAuditUpgradePreservesUnknownAndRecordedFactsHTTP` rejected
+  UPDATE, DELETE and TRUNCATE after upgrade. `TestProtectedAuditFailureAndCommitTimeAuthorityHTTP`
+  and `TestNotesReceiptRetentionAndRestartHTTP` provide separate fault and
+  receipt coverage.
+
+**Remaining [native gate](qualification.md#native-acceptance-gates):** verify
+rendered authenticated matching activation and access after restart on both
+targets. Compare operation recovery by original ID and audit immutability
+there. HTTP forms, persisted receipt counts and host tests cover separate
+observations. The two unknown outcomes cannot authorize a repeat. These
+samples do not clear every retained compatibility consumer for removal.
 
 ## Blocked before physical contraction or release
 

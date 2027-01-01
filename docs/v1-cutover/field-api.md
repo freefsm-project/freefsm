@@ -78,7 +78,7 @@ by a first/primary choice or a synthetic zero.
 | History | `authorization/subtasks.go`, `job_execution.go`, `job_field_sync.go`: retain exact-revision attribution, `subtask_history`, `job_notes_history`, activity and immutable audit. Receipt lookup after scope loss does not grant parent access. No historical events inferred from current editor, timestamps, labels or sort order. |
 | Backup and recovery | Whole-database archive includes sessions, inventory, pairings, links, history, receipts and sync state. `backup/database.go` revokes restored sessions and rotates epoch; `127_restore_email_policy` keeps email off. Rollback restores the prior generation. Follow [session recovery](../session-lifecycle.md): ordinary invalidation purges; epoch mismatch locks recoverable pending work until fresh pairing and sync, then discard inaccessible intent and explicitly reconcile the rest. No old epoch means no restore distinction. Post-backup outcomes may be missing. |
 
-### Phase 2 checklist operations (5ac2da6 plus working edits)
+### Phase 2 checklist operations (5ac2da6 → 3d8672b)
 
 `authorization/job_field_sync.go` supplies current entries, the review flag
 and independent capabilities. At `5ac2da6`, the reference clients accepted
@@ -99,6 +99,79 @@ Check `api/v1/testdata/pending-authority.test.cjs`,
 `api/v1/testdata/job-field-sync-http.cjs` and `TestSubtaskOfflineReferenceHarness`.
 These checks do not establish compatibility with
 unidentified installed queues.
+
+## Field cutover evidence — 2027-01-01
+
+Candidate `3d8672b`, Debian 13 / FreeBSD 14.5 development builds, PostgreSQL
+16.16. Pairs below are receipt SHA-256 prefixes in that order.
+Each pair covers explicit and startup migration, fresh sessions and
+restart. See also [reviewed authority](authorization.md#reviewed-authority-evidence--2027-01-01).
+
+* Fresh v0.7.0 (`acde98f850e7` / `32d600ff97df`): hosted pairing, identity
+  and capabilities for three accounts, password route 410, empty authorized
+  Job snapshot and limited-user denials. An Invoice without a Job yielded
+  API 404 for File metadata and download even for the authorized web reader.
+* Matching predecessor (`afa9739b9021` / `e4438ec61245`): 27 active Jobs,
+  27 synced, selected links and two exact linked Invoice File downloads.
+  Limited access returned 403 for Jobs/sync, 404 for detail and denied File
+  access. An earlier Debian attempt failed a combined shutdown assertion;
+  it contributes no evidence. Fresh pairing did not exercise inherited tokens.
+
+Host PostgreSQL 18.3 passes in the same suite as the authorization evidence:
+
+* `TestAssignedContactUpgradeContinuity` simulated old anchors with retained
+  tokens. An unchanged page and cursor produced no spurious delta; clearing
+  a selection while retaining membership invalidated continuity.
+  `TestAssignedContactMembership` removed the selected member, observed 409
+  `purge_and_resnapshot`, then took a fresh snapshot **with the same bearer**.
+  Only the remaining member was visible, with no replacement selection.
+  `TestFieldAPISelectedLinksRequireCurrentMembershipHTTP` covered direct reads.
+* `TestPairingPersistedBrowser`, `TestSubtaskPersistedBrowser` and
+  `TestJobExecutionPersistedBrowserAndOfflineReference` cover rendered host
+  workflows. `TestFieldAPIUnreviewedChecklistIsNotAnExecutableTargetHTTP`,
+  `TestSubtaskLegacyUpgradeRequiresReviewedMappingHTTP`,
+  `TestSubtaskAmbiguousLegacyReferenceRemainsNonDestructivelyBlockedHTTP`,
+  `TestSubtaskOfflineReferenceHarness`, `TestJobFieldSyncOrderedStatusAndSubtaskHTTP`
+  and `TestFieldAPIFinishedJobsStayActionableUntilArchiveHTTP` cover mapping,
+  stable targets, ordered edits and the archive boundary.
+* `TestSubtaskAPIRevisionReceiptsAndScopeLossHTTP` and
+  `TestOfflineNotesProtectedReferenceHTTP` cover current clients. The Notes
+  client reconciled a lost response after unassignment. Separate restore
+  checks locked unsent intent, purged inaccessible work and prevented blind
+  retry when the original receipt was missing.
+
+### Synthetic client inventory — 2027-01-01
+
+For the [native sources](fixtures.md#native-fixture-receipts) below, the
+receipt-pinned setup on each OS created **zero prior field clients, unsent
+field edits or uncertain field requests**. No old writer remained at freeze;
+there was no client queue to reconcile or replay. This follows from the
+fixture construction, not from counting server sessions.
+
+| Source | Before freeze and disposition |
+| --- | --- |
+| Fresh v0.7.0 | Temporary web upload session ended; source check found zero sessions. Three conversion operations and one Payment had recorded outcomes. Their keys stayed reserved with unknown client attribution. Queued Delivery was server work. Three fresh pairings per observation followed upgrade. |
+| Matching and primary v0.5.7 → v0.7.0 | Database and File seeds plus historical initialization only. The matching paired cases above used the same producer hashes as the matching migration cases and made two fresh pairings per observation after upgrade. Primary used offline maintenance review. |
+| Published RC1 (`1efc93f8edaf` / `e74dbb6b16b2`) | Web setup, login, Customer creation, File upload and verified download completed before shutdown. No pairing or sync. Web session termination was not asserted. |
+
+Source check: `internal/api/v1/{api,auth}.go` at `4d0a97ee` offered password
+sessions and positional writes without Job sync; `e25e34cd` offered pairing,
+sync and receipt lookup. Neither route inventory establishes device use.
+
+**Separate host fixtures:** `TestPairingUpgradePreservesInstalledAuthorityHTTP`
+preserved an installed mobile session; `TestJobSyncAdditiveUpgrade` used a
+preexisting bearer for the first snapshot after two migrations.
+`TestOfflineNotesInstalledUpgrade` retained recorded Notes and created zero
+lease receipts. None inventories pending work on a device. In the protected Notes
+case above, restart blocked resubmission and original-ID lookup returned
+the accepted effect after scope loss (one POST). The two unknown Customer
+outcomes in the authority checks arose **after** upgrade.
+
+**Unobserved:** a client carrying unsent edits and an uncertain operation
+through an upgrade. To exercise that sequence, record each disposition on
+the old system before any sync, then verify reauthorization and a fresh
+snapshot after Contact invalidation without replay. No external client
+inventory or pre-v1 queue compatibility is claimed.
 
 ## Verification and release gate
 

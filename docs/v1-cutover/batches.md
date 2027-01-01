@@ -1,6 +1,6 @@
 # Migration batch ledger (#111)
 
-Source baseline `5ac2da6`: **173** [up migrations](../../internal/database/migrations),
+Source reconciled at `3d8672b` (2027-01-01): **173** [up migrations](../../internal/database/migrations),
 through `128_operation_recovery_epoch`. Each code span below is a complete
 `schema_migrations.name` (append `.up.sql` for the file). Peers are separate
 transactions. There is no 080. “Installed” means that exact checkpoint
@@ -8,13 +8,20 @@ committed on that installation, not that its mappings were reviewed, all
 consumers switched, or the release matrix passed. See [source eligibility,
 fixture results and open gates](fixtures.md).
 
+The [authority and consumer index](consumers.md) assigns each name below to
+its current readers, writers and retention decision, including
+[settlement checkpoints and interruption evidence](consumers.md#settlement-maintenance-window).
+The ordered names below match the candidate files exactly. **No further
+contraction authorized.** A completed batch can still have live compatibility
+readers, unresolved reviews or no populated witness for a particular branch.
+
 The first 170 names through `126_list_state` are present in the RC1 tree.
 An older installation may have only a subset, or different SQL under the
 same names. The [runner](../../internal/database/database.go) skips recorded
 names, not hashes. Inspect both source and destination; never assume a
 revised historical file ran again.
 
-[Phase 4 working changes](../v1-ticket-109-evidence.md#phase-4-working-changes)
+[Phase 4 checks](../v1-ticket-109-evidence.md#phase-4-working-changes)
 require a permanent, unfiltered ledger with a unique, nongenerated name
 wide enough for every checkpoint. The runner verifies `INSERT ... RETURNING`,
 flushes deferred constraints and rereads the checkpoint before committing
@@ -36,6 +43,9 @@ evidence; never fill historical timestamps with the current time.
 
 ## Original representations and installed transitions
 
+Consumer index positions **1–59**. Row starts, in order: 1, 6, 11, 16,
+21, 26, 32, 37, 44, 48, 54.
+
 | Checkpoints (in runner order) | Representation and disposition |
 |---|---|
 | `001_users`, `002_customers`, `003_locations`, `004_items`, `005_status_workflows` | Preserve account identities, legacy Role evidence, Customer/Contact and Location ownership, catalog rows and workflow references. Labels alone establish neither grants nor semantic categories. |
@@ -51,6 +61,9 @@ evidence; never fill historical timestamps with the current time.
 | `052_mobile_sessions`, `053_active_time_entry_invariant`, `054_backup_activity`, `055_authorization_expansion`, `056_permission_catalog_prerequisites`, `057_protected_host_audit` | Session classification, single active clock, backup operation state, Role/grant expansion and prerequisites, distinct operator audit. Pending memberships are not effective assignments. No backfilled host attribution. |
 
 ## Expansion, reconciliation and enforcement
+
+Consumer index positions **60–146**. Row starts: 60, 66, 73, 77, 84,
+87, 94, 101, 107, 115, 120, 124, 128, 137, 141, 145.
 
 | Checkpoints | Representation and disposition |
 |---|---|
@@ -73,6 +86,9 @@ evidence; never fill historical timestamps with the current time.
 
 ## Lease, restore and operation checkpoints
 
+Consumer index positions **147–173**. Row starts: 147, 154, 157, 162,
+169, 171.
+
 | Checkpoints | Representation and disposition |
 |---|---|
 | `103_master_lease_dependencies`, `104_lease_placement_timeline`, `105_draft_lease_registration`, `106_draft_lease_details`, `107_draft_lease_billing`, `108_lease_collaboration`, `109_draft_lease_lifecycle` | Dependency projections, placement validation, draft identity, intended Assets, billing selections, collaboration and archive lifecycle. Draft selections are not finalized coverage or issued Invoices. |
@@ -84,7 +100,7 @@ evidence; never fill historical timestamps with the current time.
 
 ## Dispatch review before startup
 
-**Phase 3 working changes.** [Startup](../../cmd/freefsm/main.go) runs migrations
+[Startup](../../cmd/freefsm/main.go) runs migrations
 before serving `/settings/authorization`. If dispatch review stops migration,
 verify the exact ledger checkpoint immediately before `076_job_dispatch`.
 Keep the installation isolated with ordinary traffic and workers stopped.
@@ -137,7 +153,7 @@ fact is a consumer dependency, not evidence of safe deletion.
 | Invitations, recovery and sessions | 070 reviews suspect 048 completion, invalidates affected old links and separates `legacy-unknown` from new recovery. `services/session.go`, `authorization/sessions.go`, login, pairing and API middleware distinguish recorded deadlines from 052 defaults. The runner inventories before pending 052; previously applied defaults may be indistinguishable. 072 preserves ambiguous timing for review and reauthentication. Do not extend sessions from invented use or treat invalidation as acceptance. |
 | Settings and presentation | `database/integration_preflight.go`, `handlers/integrations.go`, settings, map lookup, PDF generation and Delivery consume stored settings or frozen snapshots according to purpose. Resolve unreadable credentials before migration; review warnings for unsupported map formats or queued mail without sender. `TestMailMapUpgradePreservesRecordedFacts`. Browser theme cookies, personal dashboard/schedule preferences and `authorization/list_state.go` are presentation only. Verify old layouts, explicit cookie import, absent values and reset after login/restart. |
 | Activity, audit and export | `authorization/activity.go`, `auditview`, `protectedaudit`, reports and `exports` consume distinct streams. 074 projects evidenced `job.fields.edit`; 081/083 preserve source identity. Current Role/name keys cannot fill old event identities. Preserve original rows, avoid duplicate activity and apply current facet checks through export generation and download. Verify populated sealed and operational views independently. |
-| Leases | `authorization/lease_workspace.go`, `lease_coverage.go`, `lease_billing_worker.go`, `lease_report_billing.go`, `lease_exports.go` and master archive guards use retained dependencies and current revisions. Reconcile disagreements through owning commands. Verify terminated, archived, non-owed and replacement chains under restart; direct upgrades of populated intermediate Lease schemas remain a separate evidence gap. |
+| Leases | `authorization/lease_workspace.go`, `lease_coverage.go`, `lease_billing_worker.go`, `lease_report_billing.go`, `lease_exports.go` and master archive guards use retained dependencies and current revisions. Reconcile disagreements through owning commands. [Populated intermediate tests](consumers.md#recorded-scope) cover selected schemas; verify the actual terminated, archived, non-owed and replacement chains present before reopening. |
 | Browser, worker and recovery | `handlers/save_actions.go`, `saveaction`, API admission, sync, Delivery, exports and billing must distinguish pending intent from committed outcomes across interruption. `backup`, `backupactivity`, `emailpolicy` and `instancecontrol` must retain all tables, sequences and durable files including historical projections and unresolved records. Restore rotates the session epoch and gates mail; missing policy after completed import cannot authorize sending. Check stale receipts and pending client review separately from migration reruns. |
 
 `TestOperationAdmissionInstalledReceiptsPreserved` and the [fixture
