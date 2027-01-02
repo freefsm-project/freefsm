@@ -64,7 +64,7 @@ func TestPDFSettlementRaceKeepsCoherentCapturedAmountsHTTP(t *testing.T) {
 	}()
 	go func() {
 		<-start
-		_, err := settlement.New(pool).RecordPayment(ctx, settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, InvoiceID: id, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: "2026-01-02"})
+		_, err := settlement.NewHistoricalFixture(pool).RecordPayment(ctx, settlement.Actor{ID: admin, CompanyID: company}, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, InvoiceID: id, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: "2026-01-02"})
 		paid <- err
 	}()
 	close(start)

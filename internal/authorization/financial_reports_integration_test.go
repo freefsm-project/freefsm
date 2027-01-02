@@ -83,7 +83,7 @@ func TestFinancialReportImmutableCashFIFOAndPeriodIndependence(t *testing.T) {
 	// Effective ordering differs from recording order; FIFO still uses source date.
 	newer := financeReceipt(t, f, 6001, "2020-02-02")
 	older := financeReceipt(t, f, 4003, "2020-01-01")
-	actor := settlement.Actor{ID: f.actor.UserID, CompanyID: f.company, Role: "admin"}
+	actor := settlement.Actor{ID: f.actor.UserID, CompanyID: f.company}
 	refund, err := svc.RefundCredit(ctx, actor, settlement.RefundCreditRequest{Operation: settlement.Operation{Key: uuid.NewString()}, CustomerID: f.customer, AmountCents: 5005, Method: settlement.Cash, EffectiveDate: "2020-03-01", Reason: "Returned externally"})
 	financeCheck(t, err)
 	r := financeReport(t, f, authorization.FinancialCombined, services.FinancialReportFilter{})
@@ -316,7 +316,7 @@ func TestFinancialReportApplicationsAndOriginalAllocationIdentities(t *testing.T
 	financeCheck(t, err)
 	var credit uuid.UUID
 	financeCheck(t, f.pool.QueryRow(ctx, `SELECT id FROM customer_credits WHERE source_payment_id=$1`, payment.ID).Scan(&credit))
-	actor := settlement.Actor{ID: f.actor.UserID, CompanyID: f.company, Role: "admin"}
+	actor := settlement.Actor{ID: f.actor.UserID, CompanyID: f.company}
 	application, err := svc.ApplyCredit(ctx, actor, settlement.ApplyCreditRequest{Operation: settlement.Operation{Key: uuid.NewString()}, InvoiceID: destination, CreditID: credit, RequestedCents: 2003, EffectiveDate: "2020-01-02"})
 	financeCheck(t, err)
 	r := financeReport(t, f, authorization.FinancialCombined, services.FinancialReportFilter{})

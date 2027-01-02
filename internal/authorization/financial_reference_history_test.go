@@ -178,7 +178,7 @@ func TestFinancialReportHiddenInvoiceHistoryRetainsOnlySourceIdentity(t *testing
 	financeCheck(t, financeReferenceCheck(f, reader, ref))
 	_, err = f.pool.Exec(ctx, `UPDATE invoices SET deleted_at=NULL WHERE id=$1`, cycle.InvoiceID)
 	financeCheck(t, err)
-	reversal, err := svc.ReversePayment(ctx, settlement.Actor{ID: f.actor.UserID, CompanyID: f.company, Role: "admin"}, settlement.ReverseRequest{Operation: settlement.Operation{Key: uuid.NewString()}, ID: payment.ID, InvoiceID: cycle.InvoiceID, EffectiveDate: "2020-01-02", Reason: "error"})
+	reversal, err := svc.ReversePayment(ctx, settlement.Actor{ID: f.actor.UserID, CompanyID: f.company}, settlement.ReverseRequest{Operation: settlement.Operation{Key: uuid.NewString()}, ID: payment.ID, InvoiceID: cycle.InvoiceID, EffectiveDate: "2020-01-02", Reason: "error"})
 	financeCheck(t, err)
 	_, err = conv.Revert(context.Background(), ca, conversion.RevertRequest{Operation: conversion.Operation{Key: uuid.New()}, InvoiceID: cycle.InvoiceID})
 	financeCheck(t, err)

@@ -97,8 +97,8 @@ func TestBackupHistoricalDomainRoundTrip(t *testing.T) {
 	_, err = statusTx.Exec(ctx, `UPDATE invoices SET status_id=(SELECT id FROM statuses WHERE company_id=$1 AND category_key='invoice:invoiced' AND is_category_default) WHERE id=$2`, src.company, partial.ID)
 	historyCheck(t, err)
 	historyCheck(t, statusTx.Commit(ctx))
-	actor := settlement.Actor{ID: src.actor, CompanyID: src.company, Role: "admin"}
-	financial := settlement.New(src.pool)
+	actor := settlement.Actor{ID: src.actor, CompanyID: src.company}
+	financial := settlement.NewHistoricalFixture(src.pool)
 	today := settlement.Date(time.Now().UTC().Format("2006-01-02"))
 	oldPayment, err := financial.RecordPayment(ctx, actor, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: "old-payment"}, InvoiceID: paid.ID, AmountCents: 2000, Method: settlement.Check, ReceivedDate: today, Reference: "voided-check"})
 	historyCheck(t, err)
@@ -234,7 +234,7 @@ func TestBackupHistoricalDomainRoundTrip(t *testing.T) {
 	}
 	historyEqual(t, "durable domain history", historyDurableRows(t, dst.pool, tables), before)
 	historyEqual(t, "public settlement projections", historyFinancialView(t, dst.pool, actor, customer.ID, paid.ID, partial.ID), beforeFinancial)
-	financial = settlement.New(dst.pool)
+	financial = settlement.NewHistoricalFixture(dst.pool)
 	replayed, err := financial.RecordPayment(ctx, actor, paymentRequest)
 	historyCheck(t, err)
 	historyEqual(t, "payment idempotency after restore", replayed, payment)
@@ -525,7 +525,7 @@ func (f *historyBackupInstance) roundTripTo(t *testing.T, dst *historyBackupInst
 // Normalize only those tokens; compare every other public projection field.
 func historyFinancialView(t *testing.T, pool *pgxpool.Pool, actor settlement.Actor, customer, paid, partial int64) []byte {
 	t.Helper()
-	svc := settlement.New(pool)
+	svc := settlement.NewHistoricalFixture(pool)
 	ctx := context.Background()
 	a, err := svc.InvoiceSettlement(ctx, actor, paid)
 	historyCheck(t, err)

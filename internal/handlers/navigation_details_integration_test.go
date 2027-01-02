@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -158,7 +159,7 @@ func TestNavigationDetailIndependentSettlementHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	i := client.Invoice.Create().SetCompanyID(company).SetCustomerID(c.ID).SetTitle("Independent financial facets").SetStatusID(issued).SetInvoiceNumber(1).SetInvoiceDate(time.Now()).SetDueDate(time.Now()).SetLineItems(`[{"title":"PRIVATE CAPTURED LINE","quantity":1,"unit_price":41.23}]`).SaveX(ctx)
-	_, err := settlement.New(pool).RecordPayment(ctx, settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: "navigation-detail-payment"}, InvoiceID: i.ID, AmountCents: 1234, Method: settlement.Cash, ReceivedDate: settlement.Date(time.Now().Format("2006-01-02")), Reference: "PRIVATE PAYMENT REFERENCE"})
+	_, err := settlement.NewHistoricalFixture(pool).RecordPayment(ctx, settlement.Actor{ID: admin, CompanyID: company}, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: "navigation-detail-payment"}, InvoiceID: i.ID, AmountCents: 1234, Method: settlement.Cash, ReceivedDate: settlement.Date(time.Now().Format("2006-01-02")), Reference: "PRIVATE PAYMENT REFERENCE"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,6 +191,63 @@ func TestNavigationDetailIndependentSettlementHTTP(t *testing.T) {
 		for _, hidden := range []string{"PRIVATE CAPTURED LINE", "$41.23", "Record Payment", "Amount Due:", "Apply Customer Credit", "payments/"} {
 			assertNotContains(t, body, hidden)
 		}
+	}
+}
+
+func TestDirectSettlementRechecksRevokedFacetsAndRefund(t *testing.T) {
+	pool, client, _, _, company, admin := permissionHTTPFixture(t)
+	ctx := context.Background()
+	auth := authorization.New(pool)
+	svc := settlement.New(pool)
+	owner := authorization.Actor{UserID: admin, Channel: "web"}
+	c := client.Customer.Create().SetCompanyID(company).SetDisplayName("Settlement access").SaveX(ctx)
+	var issued int64
+	historyCheck(t, pool.QueryRow(ctx, `SELECT id FROM statuses WHERE company_id=$1 AND category_key='invoice:invoiced' LIMIT 1`, company).Scan(&issued))
+	inv := client.Invoice.Create().SetCompanyID(company).SetCustomerID(c.ID).SetTitle("Settlement access").SetStatusID(issued).SetInvoiceNumber(1).SetInvoiceDate(time.Now()).SetDueDate(time.Now()).SetLineItems(`[{"title":"Work","quantity":1,"unit_price":10}]`).SaveX(ctx)
+	_, err := svc.RecordInvoicePaymentWithCredit(ctx, owner, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, InvoiceID: inv.ID, AmountCents: 1500, Method: settlement.Cash, ReceivedDate: "2026-01-02"})
+	historyCheck(t, err)
+
+	grants := []authorization.Grant{
+		{Permission: "invoice.view", Scope: authorization.All},
+		{Permission: "customer.view", Scope: authorization.All},
+		{Permission: "customer.financial.view", Scope: authorization.All},
+		{Permission: "settlement.view", Scope: authorization.All},
+		{Permission: "credit.view", Scope: authorization.All},
+		{Permission: "credit.refund", Scope: authorization.All},
+	}
+	role, err := auth.SaveRole(ctx, owner, 0, "Receipt reviewer", grants)
+	historyCheck(t, err)
+	u := client.User.Create().SetCompanyID(company).SetEmail("settlement-reviewer@example.test").SetName("Reviewer").SetPasswordHash("hash").SetRole("dispatcher").SaveX(ctx)
+	historyCheck(t, auth.AssignUser(ctx, owner, u.ID, role))
+	actor := settlement.Actor{ID: u.ID, CompanyID: company}
+	bound := authorization.WithActor(ctx, auth, authorization.Actor{UserID: u.ID, Channel: "web"})
+	_, err = svc.InvoiceSettlement(bound, actor, inv.ID)
+	historyCheck(t, err)
+	_, err = svc.CustomerSettlement(bound, actor, c.ID)
+	historyCheck(t, err)
+	refund := settlement.RefundCreditRequest{Operation: settlement.Operation{Key: newOperationKey()}, CustomerID: c.ID, AmountCents: 100, Method: settlement.Cash, EffectiveDate: "2026-01-02", Reason: "Requested"}
+	_, err = svc.RefundCredit(bound, actor, refund)
+	historyCheck(t, err)
+
+	// The same bound context retains both parents, but loses the independent facets.
+	_, err = auth.SaveRole(ctx, owner, role, "Receipt reviewer", grants[:3], 1)
+	historyCheck(t, err)
+	if view, err := svc.InvoiceSettlement(bound, actor, inv.ID); !errors.Is(err, authorization.ErrForbidden) || view.InvoiceID != 0 {
+		t.Fatalf("invoice after revocation: %v", err)
+	}
+	if view, err := svc.CustomerSettlement(bound, actor, c.ID); !errors.Is(err, settlement.ErrForbidden) || view.CustomerID != 0 {
+		t.Fatalf("customer after revocation: %v", err)
+	}
+	for _, key := range []string{refund.Operation.Key, newOperationKey()} {
+		refund.Operation.Key = key
+		if result, err := svc.RefundCredit(bound, actor, refund); !errors.Is(err, authorization.ErrForbidden) || result != (settlement.Result{}) {
+			t.Fatalf("refund after revocation: %v", err)
+		}
+	}
+	var count int
+	historyCheck(t, pool.QueryRow(ctx, `SELECT count(*) FROM credit_refunds WHERE customer_id=$1`, c.ID).Scan(&count))
+	if count != 1 {
+		t.Fatalf("refund count after revocation: %d", count)
 	}
 }
 

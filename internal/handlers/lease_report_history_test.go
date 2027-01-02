@@ -98,7 +98,7 @@ func TestLeaseReportSettlementAuthorityHTTP(t *testing.T) {
 	_, err = pool.Exec(ctx, `DROP TRIGGER report_prior_created ON leases; DROP TRIGGER report_prior_created ON invoices; DROP TRIGGER report_prior_recorded ON authorization_audit; DROP TRIGGER report_prior_recorded ON lease_finalizations; DROP TRIGGER report_prior_recorded ON lease_invoice_generations;`+clock)
 	historyCheck(t, err)
 	historyCheck(t, pool.QueryRow(ctx, `SELECT lease_dependency_today($1)::text`, company).Scan(&today))
-	payment, err := settlement.New(pool).RecordPayment(ctx, settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: "report-payment-provenance-0001"}, InvoiceID: invoice, AmountCents: 106, Method: settlement.Cash, ReceivedDate: settlement.Date(yesterday)})
+	payment, err := settlement.NewHistoricalFixture(pool).RecordPayment(ctx, settlement.Actor{ID: admin, CompanyID: company}, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: "report-payment-provenance-0001"}, InvoiceID: invoice, AmountCents: 106, Method: settlement.Cash, ReceivedDate: settlement.Date(yesterday)})
 	historyCheck(t, err)
 	body := requestBody(t, web, cookie, "GET", "/leases/report", 200)
 	assertContains(t, body, "Recorded generation: 1.06")
@@ -120,8 +120,8 @@ func TestLeaseReportSettlementAuthorityHTTP(t *testing.T) {
 	assertNotContains(t, body, "Payment:")
 	assertNotContains(t, body, "invoice:paid")
 	assertContains(t, body, "Effective Invoice Status unavailable under current Settlement permissions")
-	finance := settlement.New(pool)
-	financeActor := settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}
+	finance := settlement.NewHistoricalFixture(pool)
+	financeActor := settlement.Actor{ID: admin, CompanyID: company}
 	_, err = finance.ReversePayment(ctx, financeActor, settlement.ReverseRequest{Operation: settlement.Operation{Key: newOperationKey()}, ID: payment.ID, InvoiceID: invoice, EffectiveDate: settlement.Date(today), Reason: "Report reversal provenance"})
 	historyCheck(t, err)
 	body = requestBody(t, web, cookie, "GET", "/leases/report?as_of="+today, 200)
@@ -133,7 +133,7 @@ func TestLeaseReportSettlementAuthorityHTTP(t *testing.T) {
 	var customer int64
 	historyCheck(t, pool.QueryRow(ctx, `SELECT customer_id FROM leases WHERE id=$1`, lease).Scan(&customer))
 	actor.Channel = "web"
-	receipt, err := finance.RecordCustomerPayment(ctx, actor, customer, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, AmountCents: 106, Method: settlement.Cash, ReceivedDate: settlement.Date(today)})
+	receipt, err := settlement.New(pool).RecordCustomerPayment(ctx, actor, customer, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, AmountCents: 106, Method: settlement.Cash, ReceivedDate: settlement.Date(today)})
 	historyCheck(t, err)
 	var credit uuid.UUID
 	historyCheck(t, pool.QueryRow(ctx, `SELECT id FROM customer_credits WHERE source_payment_id=$1`, receipt.ID).Scan(&credit))

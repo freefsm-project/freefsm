@@ -20,10 +20,10 @@ func commercialProtectedSettlementRace(t *testing.T, pool *pgxpool.Pool, api htt
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	date := settlement.Date(time.Now().Format("2006-01-02"))
-	svc := settlement.New(pool)
+	svc := settlement.NewHistoricalFixture(pool)
 	var credit uuid.UUID
 	if creditSource {
-		_, err := svc.RecordCustomerPayment(ctx, authorization.Actor{UserID: admin, Channel: "web"}, customer, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: date})
+		_, err := settlement.New(pool).RecordCustomerPayment(ctx, authorization.Actor{UserID: admin, Channel: "web"}, customer, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: date})
 		historyCheck(t, err)
 		historyCheck(t, pool.QueryRow(ctx, `SELECT id FROM customer_credits WHERE customer_id=$1`, customer).Scan(&credit))
 	}
@@ -31,7 +31,7 @@ func commercialProtectedSettlementRace(t *testing.T, pool *pgxpool.Pool, api htt
 	edited := make(chan *httptest.ResponseRecorder, 1)
 	pay := func() {
 		if creditSource {
-			_, err := svc.ApplyCredit(ctx, settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}, settlement.ApplyCreditRequest{Operation: settlement.Operation{Key: newOperationKey()}, InvoiceID: invoice, CreditID: credit, RequestedCents: 2500, EffectiveDate: date})
+			_, err := svc.ApplyCredit(ctx, settlement.Actor{ID: admin, CompanyID: company}, settlement.ApplyCreditRequest{Operation: settlement.Operation{Key: newOperationKey()}, InvoiceID: invoice, CreditID: credit, RequestedCents: 2500, EffectiveDate: date})
 			paid <- err == nil
 		} else {
 			w := serviceAPIRequest(api, token, "POST", path+"/payments", map[string]any{"operation_id": newOperationKey(), "job_id": job, "amount": "25.00", "method": "cash", "date": string(date)})

@@ -768,14 +768,14 @@ func TestLeaseExportBillingProvenanceAndIndependentFacets(t *testing.T) {
 	review := requestBody(t, web, cookie, "GET", adjust, 200)
 	fieldPost(t, web, cookie, adjust, url.Values{"invoice_id": {fmt.Sprint(invoice)}, "asset_id": {fmt.Sprint(asset)}, "kind": {"abatement"}, "amount_cents": {"1"}, "starts_on": {today}, "ends_on": {today}, "reason": {"Export retained allowance"}, "operation_key": {jobExecutionHidden(t, review, "operation_key")}, "invoice_revision": {jobExecutionHidden(t, review, "invoice_revision")}}, 303)
 	historyCheck(t, statusflow.New(pool).FinalizeInvoice(ctx, statusflow.Actor{ID: admin, CompanyID: company, Role: "admin"}, invoice))
-	finance, financeActor := settlement.New(pool), settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}
+	finance, financeActor := settlement.NewHistoricalFixture(pool), settlement.Actor{ID: admin, CompanyID: company}
 	// The adjustment changes the live Invoice to 1.05; generation stays 1.06.
 	payment, err := finance.RecordPayment(ctx, financeActor, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, InvoiceID: invoice, AmountCents: 105, Method: settlement.Cash, ReceivedDate: settlement.Date(today)})
 	historyCheck(t, err)
 	_, err = finance.ReversePayment(ctx, financeActor, settlement.ReverseRequest{Operation: settlement.Operation{Key: newOperationKey()}, ID: payment.ID, InvoiceID: invoice, EffectiveDate: settlement.Date(today), Reason: "Retained reversal"})
 	historyCheck(t, err)
 	actor.Channel = "web"
-	receipt, err := finance.RecordCustomerPayment(ctx, actor, customer, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, AmountCents: 105, Method: settlement.Cash, ReceivedDate: settlement.Date(today)})
+	receipt, err := settlement.New(pool).RecordCustomerPayment(ctx, actor, customer, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, AmountCents: 105, Method: settlement.Cash, ReceivedDate: settlement.Date(today)})
 	historyCheck(t, err)
 	var credit uuid.UUID
 	historyCheck(t, pool.QueryRow(ctx, `SELECT id FROM customer_credits WHERE source_payment_id=$1`, receipt.ID).Scan(&credit))

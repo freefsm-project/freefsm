@@ -152,7 +152,7 @@ func TestOfficePaymentBackupRestoresSourcesReversalsAndReceipts(t *testing.T) {
 	if available != 6512 {
 		t.Fatalf("restored available Credit=%d", available)
 	}
-	credit, err := settlement.New(dst.pool).CustomerSettlement(ctx, settlement.Actor{ID: src.actor, CompanyID: src.company, Role: "admin"}, c.ID)
+	credit, err := settlement.NewHistoricalFixture(dst.pool).CustomerSettlement(ctx, settlement.Actor{ID: src.actor, CompanyID: src.company}, c.ID)
 	historyCheck(t, err)
 	if credit.AvailableCreditCents != 5012 {
 		t.Fatalf("restored conserved availability=%d", credit.AvailableCreditCents)

@@ -1,8 +1,16 @@
 # V1 cutover inventory — [#111](https://github.com/freefsm-project/freefsm/issues/111)
 
-**2027-01-01 · `3d8672b`:** see the [acceptance matrix](acceptance.md) and
-[native fixture receipts](fixtures.md#native-fixture-receipts).
-Contraction and release remain blocked. The [batch ledger](batches.md) reconciles
+**2027-01-01 · [Acceptance matrix](acceptance.md): 19 passed, 4 blocked.**
+Both issues remain open. #109 AC5 needs the restored FreeBSD service definition
+and configuration; AC8 needs native interrupted restore recovery. #109 AC9
+and #111 AC10 share the [native browser and audit checks](authorization.md#reviewed-authority-evidence--2027-01-01).
+Contraction and release remain blocked.
+
+The revised host candidate passed the full configured suite `closure-suite-002`
+(manifest SHA-256 `14be30daabdbe0f46fe6a5adc69931c49b12c7deb1c43bd8f84294344f907d77`):
+2,268 root tests and 5,975 subtests passed, with the same 13 root skips.
+The [native receipts](fixtures.md#native-fixture-receipts) remain attributed
+to `3d8672b`. The [batch ledger](batches.md) reconciles
 all 173 migration names at `3d8672b`. Match full names against each installation
 and check the [authority and consumer index](consumers.md) for readers, writers
 and retention decisions.
@@ -41,7 +49,7 @@ identify coverage; recorded runs apply only to the builds exercised.
 | [Ownership and masters](ownership.md) | Preserve original authors, uploaders and typed parents. [Comment preflight](../../internal/database/comment_ownership_preflight.go) checks recorded relationships. Job forms and SQL mirrors still read or write singular selections. | Resolve identity and association conflicts, verify durable bytes, and compare scope across browser, sync, Activity and CSV download. A selection alone grants no access. |
 | [Files](ownership.md#file-preflight-and-remediation) | Check uploader, company and typed parent before 042 settlement and validate any recorded remover from `058_file_publication` onward. Retain archived and hidden parents; Lease support starts at `108_lease_collaboration`. | 2027-01-01: all seven host preflight tests passed (one schema stub and six PostgreSQL 18.3 fixtures, including `TestFileOwnershipRecordedRemover`). On refusal, stop writers, reconcile the File ID and rerun. Verify bytes and receipts separately. |
 | [Invoice Assets](invoice-assets.md) and [Items](items.md) | Invoice detail and PDF still consume one eligible selected Asset. Item selection retains shared NULL ownership; Pricebook and Cost remain separate. | Decide singular Asset semantics and review unresolved Item owners, including archived rows and sensitive exports. Do not infer a primary or owner. |
-| [Finance, conversion and Delivery](financial.md) | Maintenance-only 042 replaces inline payments atomically. Manual Status is distinct from derived settlement. Historical arithmetic, receipt readers, conversion cycles, frozen PDFs and outbox evidence remain required. | Resolve Void conflicts before admission. Reconcile money, numbers, hidden records and queued attempts; rehearse interruption around 042/044 without replaying committed batches. |
+| [Finance, conversion and Delivery](financial.md) | Maintenance-only 042 replaces inline payments atomically. Manual Status is distinct from derived settlement. Historical arithmetic, receipt readers, conversion cycles, frozen PDFs and outbox evidence remain required. | Resolve Void conflicts before admission. Reconcile money, numbers, hidden records and queued attempts. See the host interruption result below. |
 | [Other batches and consumers](batches.md#cross-cutting-consumer-and-review-gates) | Retain settings, Lease dependencies, operation receipts, worker outcomes and separate activity/audit streams. | Verify populated intermediate schemas, restart, restored sessions and mail policy before admitting work. |
 
 ## Evidence boundary
@@ -63,4 +71,12 @@ identify coverage; recorded runs apply only to the builds exercised.
   upgrades and published RC1 separately. The [fixture results](fixtures.md#native-fixture-receipts)
   distinguish pending authorization, reviewed continuation and fresh paired
   access. Keep access closed on unresolved required mappings or unexplained
-  differences; earlier migration checkpoints can survive failure.
+   differences; earlier migration checkpoints can survive failure.
+* **`closure-suite-002` (host only):** [reviewed browser activation and settlement authority](authorization.md#reviewed-authority-evidence--2027-01-01)
+  and [fictional pending work](field-api.md#synthetic-client-inventory--2027-01-01)
+  passed. `TestStartupInterruptedSettlementCutover` interrupted Linux startup
+  during 044. Admission stayed closed and worker claim tables were absent.
+  The ledger retained 042 and 043; only normalized settlement remained.
+  After renewed review, explicit migration and restart preserved the original
+  receipt, 12,500 cents paid, 10,000 allocated and 2,500 credited without
+  replaying 042.

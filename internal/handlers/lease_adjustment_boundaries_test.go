@@ -38,7 +38,7 @@ func TestLeaseAdjustmentSettledReductionAndBoundariesHTTP(t *testing.T) {
 	}
 	stale := proposal(paid)
 	historyCheck(t, statusflow.New(pool).FinalizeInvoice(ctx, statusflow.Actor{ID: admin, CompanyID: company, Role: "admin"}, paid))
-	_, err = settlement.New(pool).RecordPayment(ctx, settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: "adjustment-valid-receipt-0001"}, InvoiceID: paid, AmountCents: 106, Method: settlement.Cash, ReceivedDate: "2024-01-31"})
+	_, err = settlement.NewHistoricalFixture(pool).RecordPayment(ctx, settlement.Actor{ID: admin, CompanyID: company}, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: "adjustment-valid-receipt-0001"}, InvoiceID: paid, AmountCents: 106, Method: settlement.Cash, ReceivedDate: "2024-01-31"})
 	historyCheck(t, err)
 	original := historyDurableRows(t, pool, []string{"invoices", "invoice_payments", "payment_invoice_allocations"})
 	fieldPost(t, web, cookie, path, stale, 409)

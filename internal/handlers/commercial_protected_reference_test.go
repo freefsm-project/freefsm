@@ -136,14 +136,14 @@ func TestCommercialProtectedReferenceAPI(t *testing.T) {
 						return
 					}
 					if r.URL.Path == "/__fixture/settle" {
-						svc := settlement.New(pool)
+						svc := settlement.NewHistoricalFixture(pool)
 						date := settlement.Date(time.Now().Format("2006-01-02"))
-						actor := settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}
+						actor := settlement.Actor{ID: admin, CompanyID: company}
 						if scenario == "settlement_allocation" {
 							_, err := svc.RecordPayment(ctx, actor, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, InvoiceID: created.ID, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: date})
 							historyCheck(t, err)
 						} else {
-							_, err := svc.RecordCustomerPayment(ctx, authorization.Actor{UserID: admin, Channel: "web"}, customer.ID, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: date})
+							_, err := settlement.New(pool).RecordCustomerPayment(ctx, authorization.Actor{UserID: admin, Channel: "web"}, customer.ID, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: date})
 							historyCheck(t, err)
 							var credit uuid.UUID
 							historyCheck(t, pool.QueryRow(ctx, `SELECT id FROM customer_credits WHERE customer_id=$1`, customer.ID).Scan(&credit))

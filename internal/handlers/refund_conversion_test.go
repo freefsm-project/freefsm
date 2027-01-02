@@ -33,7 +33,7 @@ func TestRefundConversionRequiresCompleteUnwindHTTP(t *testing.T) {
 			if zero {
 				// Installed pre-office-admission writer allowed a receipt entirely funded
 				// into Credit on a zero Invoice. Preserve that real historical shape.
-				p, err := settlement.New(f.pool).RecordPayment(f.ctx, f.actor, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, InvoiceID: invoice, AmountCents: 5000, Method: settlement.Cash, ReceivedDate: "2026-01-03"})
+				p, err := settlement.NewHistoricalFixture(f.pool).RecordPayment(f.ctx, f.actor, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, InvoiceID: invoice, AmountCents: 5000, Method: settlement.Cash, ReceivedDate: "2026-01-03"})
 				historyCheck(t, err)
 				payment = p.ID.String()
 			} else {

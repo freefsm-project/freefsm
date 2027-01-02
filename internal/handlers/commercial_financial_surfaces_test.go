@@ -55,7 +55,7 @@ func TestCommercialFinancialHTTPPDFSettlementAgreement(t *testing.T) {
 				t.Fatal("PDF source did not capture accepted financial revision")
 			}
 			if kind == "invoice" {
-				view, err := settlement.New(pool).InvoiceSettlement(ctx, settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}, id)
+				view, err := settlement.NewHistoricalFixture(pool).InvoiceSettlement(ctx, settlement.Actor{ID: admin, CompanyID: company}, id)
 				if err != nil {
 					t.Fatal(err)
 				}

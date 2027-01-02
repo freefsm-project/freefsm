@@ -1,6 +1,6 @@
 # Cutover authority and consumers
 
-2027-01-01 · `3d8672b` · [#111 AC1, 7, 9](https://github.com/freefsm-project/freefsm/issues/111)
+2027-01-01 · `3d8672b` inventory with [revised host evidence](acceptance.md) · [#111 AC1, 5, 7–9](https://github.com/freefsm-project/freefsm/issues/111)
 under [#18](https://github.com/freefsm-project/freefsm/issues/18).
 Read with the [ordered batch ledger](batches.md): the first column uses
 **one-based positions in that list of 173 full names**, including peers.
@@ -64,18 +64,34 @@ ledger entry. These are distinct restart states:
 | 043 committed, 044 pending | Preserve normalized money, cycle identities and temporary workflow columns. Re-inventory actual definitions and references; stop on a stale review or active effect mapped to Void. | [TestReviewedVoidSettlementPreflight](../../internal/database/workflow_settlement_preflight_test.go) twice refused each of inline, normalized Payment and application-only conflicts without changing target Invoice or ledger. Corrected mapping or reversal allowed completion with one original receipt. [TestReviewedWorkflowMigrationModes](../../cmd/freefsm/reviewed_workflow_installation_test.go) exercised reviewed cutover and restart in both modes with **zero** Payments. |
 | 044 committed | Reviewed manual category governs workflow; derive Partial/Paid from live effects and the zero-total rule. Keep `settlement_state` as projection. Temporary role/convertibility columns are gone. Recheck installed Void conflicts even with no files pending. | `TestInstalledVoidSettlementPreflight` covered active, archived, hidden and reversed cases. `TestCommercialFinancialHTTPPDFSettlementAgreement`, `TestCommercialSyncInvoiceSettlementAPI` and `TestLeaseReportSettlementAuthorityHTTP` exercised downstream consumers separately. |
 
-**Interruption gap:** `TestSignalDuringInstalledMigration` and native PG16
-interruptions in both modes stopped at **126**, retaining 125 and resuming to
-173 entries. Those and the injected 042 transaction failures leave one
-unwitnessed boundary: an interrupted populated cutover with 042 durable and
-044 incomplete. Verify closed admission and no claims, inspect the surviving
-checkpoint, resume with a valid review, then compare original money, links,
-projections and receipt identities after restart. Never delete a checkpoint
-to force replay.
+**Revised Linux host, 2027-01-01.**
+[TestStartupInterruptedSettlementCutover](../../cmd/freefsm/settlement_interruption_linux_test.go)
+passed in `closure-suite-002`. Startup from a populated pre-042 fixture was
+killed with SIGKILL while the 044 ledger insert was blocked after its SQL.
+The listener refused connection. During the wait and after exit, maintenance
+denied admission and the four worker claim tables were absent. This fixture
+cannot exercise claims against existing queues.
+
+The ledger retained every entry through **043**. The original Status reference
+survived 044 rollback. Inline payments and both staging tables were gone.
+One normalized receipt retained its UUID, source JSON and unknown actor and
+entry time: 12,500 cents received, 10,000 allocated, 2,500 source Credit.
+Fresh workflow inventory and review allowed `-migrate` to complete all 173
+entries without replaying 042. After completion and HTTP restart, the original
+money rows, document links and numbering matched, the reviewed manual slot
+was Sent with its evidence, and the projection remained Paid. Restart preserved
+the completed ledger. Never delete a checkpoint to force replay.
+
+The earlier `TestSignalDuringInstalledMigration` and native PG16 interruptions
+in both modes stopped at **126**, retaining 125 and resuming to 173 entries.
+The populated 044 interruption was witnessed on the host only.
 
 ## Recorded scope
 
-The named passes above and below come from the configured PG18.3 host run
+The revised candidate passed the full configured host suite `closure-suite-002`
+(manifest SHA-256 `14be30daabdbe0f46fe6a5adc69931c49b12c7deb1c43bd8f84294344f907d77`).
+See [acceptance](acceptance.md) and the [settlement caller trace](financial.md#consumer-trace-and-retirement-conditions).
+The checkpoint table and host cases listed below cite the earlier `3d8672b` PG18.3 run
 (sanitized events SHA-256 `d8285cbaa2e6cb6243c02473c2133833434387e5bcb8faab2a7a3cec1021c6cc`).
 They supersede earlier “unexecuted” notes only for those cases.
 
@@ -95,12 +111,10 @@ They supersede earlier “unexecuted” notes only for those cases.
   decisions. These sources already had 042 and 044. See [fixtures](fixtures.md)
   for inherited history and exclusions.
 
-**Contraction and release remain blocked.** Keep every listed dependency.
-In particular, [`settlement.authorize`](../../internal/settlement/settlement.go)
-still accepts legacy Role strings in direct calls; the [caller trace](financial.md#consumer-trace-and-retirement-conditions)
-distinguishes those from authenticated routes. No routed bypass is established
-by that finding. Require migration and zero remaining readers and writers
-before any removal, including compatibility callers, historical decoders and
-recovery. Resolve required per-installation reviews, the interruption gap and
-outstanding client intent/receipt reconciliation before claiming completion.
-This source inventory does not certify unknown external clients.
+**Retirement boundary.** The revised settlement service retires direct Role
+authority. Historical fixture operations are isolated behind a Go test guard.
+Keep installed evidence, projections, compatibility readers and recovery data
+while consumers depend on them. Further removal requires verified migration
+and zero remaining readers and writers. Resolve required installation reviews
+and reconcile pending client intent and receipts before reopening. This
+inventory cannot certify unknown external clients or authorize release.

@@ -11,11 +11,60 @@ import (
 	"testing"
 	"time"
 
+	"github.com/freefsm-project/freefsm/internal/authorization"
 	"github.com/freefsm-project/freefsm/internal/database"
 	"github.com/freefsm-project/freefsm/internal/settlement"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+func TestSettlementRequiresBoundActor(t *testing.T) {
+	svc := settlement.New(nil)
+	actor := settlement.Actor{ID: 1, CompanyID: 2}
+	for name, ctx := range map[string]context.Context{
+		"missing":  context.Background(),
+		"mismatch": authorization.WithActor(context.Background(), authorization.New(nil), authorization.Actor{UserID: 3}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			deny := func(method string, err error) {
+				t.Helper()
+				if !errors.Is(err, settlement.ErrForbidden) {
+					t.Errorf("%s: %v", method, err)
+				}
+			}
+			_, err := svc.InvoiceSettlement(ctx, actor, 1)
+			deny("invoice", err)
+			_, err = svc.CustomerSettlement(ctx, actor, 1)
+			deny("customer", err)
+			_, err = svc.CustomerAvailableCredit(ctx, actor, 1)
+			deny("available credit", err)
+			_, err = svc.RecordBoundedPayment(ctx, actor, settlement.RecordPaymentRequest{})
+			deny("bounded payment", err)
+			_, err = svc.ApplyCredit(ctx, actor, settlement.ApplyCreditRequest{})
+			deny("apply", err)
+			_, err = svc.RefundCredit(ctx, actor, settlement.RefundCreditRequest{})
+			deny("refund", err)
+			_, err = svc.ReversePayment(ctx, actor, settlement.ReverseRequest{})
+			deny("reverse payment", err)
+			_, err = svc.ReverseCreditApplication(ctx, actor, settlement.ReverseRequest{})
+			deny("reverse application", err)
+			_, err = svc.ReverseRefund(ctx, actor, settlement.ReverseRequest{})
+			deny("reverse refund", err)
+		})
+	}
+}
+
+func TestHistoricalSettlementFixtureRejectsBoundRequests(t *testing.T) {
+	ctx := authorization.WithActor(context.Background(), authorization.New(nil), authorization.Actor{UserID: 1})
+	fixture := settlement.NewHistoricalFixture(nil)
+	actor := settlement.Actor{ID: 1, CompanyID: 2}
+	if _, err := fixture.RecordPayment(ctx, actor, settlement.RecordPaymentRequest{}); !errors.Is(err, settlement.ErrForbidden) {
+		t.Fatalf("fixture payment: %v", err)
+	}
+	if _, err := fixture.InvoiceSettlement(ctx, actor, 1); !errors.Is(err, settlement.ErrForbidden) {
+		t.Fatalf("fixture read: %v", err)
+	}
+}
 
 func TestRecordPaymentIsAtomicAndIdempotentIntegration(t *testing.T) {
 	dsn := os.Getenv("FREEFSM_TEST_DATABASE_URL")
@@ -65,8 +114,8 @@ func TestRecordPaymentIsAtomicAndIdempotentIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	svc := settlement.New(db.Pool)
-	actor := settlement.Actor{ID: actorID, CompanyID: companyID, Role: "admin"}
+	svc := settlement.NewHistoricalFixture(db.Pool)
+	actor := settlement.Actor{ID: actorID, CompanyID: companyID}
 	req := settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: "pay-1"}, InvoiceID: invoiceID, AmountCents: 12500, Method: settlement.Cash, ReceivedDate: settlement.Date(time.Now().Format("2006-01-02"))}
 	results := make([]settlement.Result, 2)
 	errs := make([]error, 2)

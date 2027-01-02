@@ -3,7 +3,7 @@
 Baseline `28d2b88`; #18 FIN-01–04, COM-01–06, CFG-02, COL-04, AUTH-01–05,
 API-01/02/06, OPS-03 and TEST-01–03. ADR 0003 supersedes the conversion
 capability in 0002 and refines 0001; 0004 governs Delivery evidence.
-**Release/contraction blocked** by the checks below. “Installed” means the
+See [acceptance](acceptance.md) for candidate scope and open gates. “Installed” means the
 named batch exists in the candidate, not that an operator has run or verified
 it. Match full `schema_migrations.name` against `internal/database/migrations/`
 (`.up.sql` omitted); equal numeric prefixes are independent. Paths below are
@@ -145,7 +145,7 @@ post-044 repair is included.
 
 ## Consumer trace and retirement conditions
 
-### Registered routes and direct callers (`3d8672b`, AC5)
+### Registered routes and direct callers (2027-01-01 revision, AC5)
 
 Source scope: Go files under `internal/` and `cmd/`, excluding `scripts/`.
 The [authenticated router](../../internal/handlers/router.go) runs
@@ -168,17 +168,33 @@ binds the service and actor before these handlers run:
   direct `InvoiceSettlement` read are behind those branches.
 * `POST /invoices/{id}/payments` invokes `InvoiceHandler.RecordPayment` →
   `RecordBoundedPayment`, which rejects a missing or mismatched actor before
-  `AcceptBoundedPayment`. Direct calls to **`settlement.Service.RecordPayment`**
-  occur only in tests under `settlement`, `conversion`, `statusflow` and
-  `handlers`, and the historical fixture `cmd/freefsm/testdata/v070_payment.go`.
-  `handlers/settlement.go` also declares it on an interface.
+  `AcceptBoundedPayment`. The revised service and handler interface no longer
+  expose the old direct `RecordPayment`. `cmd/freefsm/testdata/v070_payment.go`
+  targets the historical v0.7.0 API.
 
-The [configured host run](consumers.md#recorded-scope) passed
+The earlier `3d8672b` [configured host run](consumers.md#recorded-scope) passed
 `TestNavigationDetailIndependentSettlementHTTP`,
 `TestPDFArchiveIndependentGrantsAndExactSelectionHTTP` and
 `TestBoundedPaymentIndependentAssignedGrantHTTP`. These support the routed
-grant checks. The direct Role-based methods remain callable internally;
-this trace found no production route to those fallbacks.
+grant checks. At that revision direct calls still trusted `Actor.Role`.
+
+The revised [settlement service](../../internal/settlement/settlement.go)
+removed `Actor.Role` and `settlement.authorize`. Bounded Payment, application,
+refund and reversal wrappers require a matching bound user and database pool.
+The [direct readers](../../internal/settlement/query.go) delegate to
+`GrantedInvoiceSettlement` and `CustomerMasterSettlement`. Historical writes
+and unrestricted fixture reads moved to
+[NewHistoricalFixture](../../internal/settlement/historical_fixture.go),
+which requires a Go test binary. The fixture rejects bound requests and
+does not implement the handler interface.
+
+In the revised host suite `closure-suite-002`,
+`TestSettlementRequiresBoundActor` denied absent and mismatched actors and
+`TestHistoricalSettlementFixtureRejectsBoundRequests` denied a bound read
+and write. `TestDirectSettlementRechecksRevokedFacetsAndRefund` first allowed
+both reads and a refund. After grant removal the same bound context retained
+parent access but both reads and refund requests with existing and new keys
+were denied. Exactly one refund remained.
 
 ### Detail and reporting readers
 
@@ -188,8 +204,7 @@ this trace found no production route to those fallbacks.
   Customer detail obtains `CustomerCreditTotal` separately; the history
   reader `CustomerMasterSettlement` requires both All Records Credit and
   Settlement View plus Customer access. `CustomerHandler.Delete` returns
-  through `ArchiveCustomer` when bound. The direct Role-based calls below
-  remain compatibility consumers; this trace found no routed Role bypass.
+  through `ArchiveCustomer` when bound.
 * `services/dashboard_stats.go` (`dashboardReceivables`) selects manual
   Invoiced/Sent, subtracts live allocations and applications from
   `FinancialTotals` and retains positive balances. `authorization/customer_receivables.go`
@@ -197,8 +212,7 @@ this trace found no production route to those fallbacks.
   from the effective status display in `services/dashboard_drilldown.go`
   and the Invoice PDF source in `authorization/pdf_versions.go`.
 * See [Invoice Assets](invoice-assets.md) and [Items](items.md) for the new
-  selection regression case and Item maintenance lock. No financial reader
-  changes in this pass. Recheck
+  selection regression case and Item maintenance lock. Recheck
   `TestCommercialFinancialHTTPPDFSettlementAgreement` alongside those cases.
 
 ### Prior consumer inventory
@@ -223,15 +237,10 @@ this trace found no production route to those fallbacks.
   result in the transaction. `query.go`, `customer_receipts.go`,
   `refund_history.go` and `authorization/activity_settlement.go` read history
   under separate facets. Never grant Credit from bounded authority.
-* **Residual compatibility, not cleared for removal:** `settlement.authorize`
-  still trusts `Actor.Role` admin/dispatcher. `RecordPayment`,
-  `InvoiceSettlement` and `CustomerSettlement` use it directly; application,
-  refund and reversal methods have no-request fallbacks. Direct fixture
-  callers include `settlement/settlement_integration_test.go` and
-  `handlers/backup_history_integration_test.go`. Editor/destination fallbacks
-  also inspect Role. Preserve the distinction between bound and direct callers
-  above; migrate fixture callers and retire or isolate fallback entry points
-  before certifying zero consumers.
+* **Retirement scope:** Removing direct settlement Role authority leaves
+  installed receipts, historical decoders and recovery consumers intact.
+  Review editor and destination Role checks separately before removing
+  legacy labels.
 * **Field API and synchronization:** `api/v1/{commercial,commercial_batch,
   operation_batches,conversion,pdf,delivery,payments}.go`,
   `authorization/{commercial_operations,commercial_sync,comment_sync,file_sync}.go`.
@@ -335,10 +344,13 @@ explicit and startup, 55→173 entries and stable repeats. Separate foreground
 cold rollback checks (receipt SHA-256 prefixes `0713d5ea7610` and
 `ad3c4bf8dd37`) verified the original
 Invoice, linked File and 10,000 total / 2,500 settled / 7,500 due in cents.
-Those installations already had normalized settlement. The later signal
-controls interrupted **126**. Neither scope demonstrates a populated
-[interruption between 042 and 044](consumers.md#settlement-maintenance-window).
-Record the surviving checkpoint and verify closed admission, resume and
-exact money and receipts across restart. Missing historical facts stay
+Those installations already had normalized settlement. The later native
+signal controls interrupted **126**.
+
+**Revised host scope.** `TestStartupInterruptedSettlementCutover` passed in
+`closure-suite-002`: [startup interrupted during 044](consumers.md#settlement-maintenance-window)
+left 042 and 043 durable, admission closed and normalized money authoritative.
+Reviewed explicit resume and HTTP restart preserved the original receipt,
+allocation, Credit, links and Paid projection. Missing historical facts stay
 unknown; a missing **required** mapping blocks preflight, contraction and
 release.

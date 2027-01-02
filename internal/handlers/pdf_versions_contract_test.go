@@ -49,8 +49,8 @@ func TestPDFVersionCapturesAllocatedAppliedAndDueHTTP(t *testing.T) {
 	historyCheck(t, pool.QueryRow(ctx, `SELECT id FROM invoices WHERE title='Settlement PDF'`).Scan(&id))
 	path := fmt.Sprintf("/invoices/%d", id)
 	fieldPost(t, router, cookie, path+"/finalize", commercialReviewedValues(t, router, cookie, path, url.Values{}), 303)
-	svc := settlement.New(pool)
-	actor := settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}
+	svc := settlement.NewHistoricalFixture(pool)
+	actor := settlement.Actor{ID: admin, CompanyID: company}
 	_, err := svc.RecordPayment(ctx, actor, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, InvoiceID: id, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: "2026-01-02"})
 	historyCheck(t, err)
 	fieldPost(t, router, cookie, fmt.Sprintf("/customers/%d/payments", customer.ID), url.Values{"idempotency_key": {newOperationKey()}, "amount": {"15.00"}, "method": {"cash"}, "date": {"2026-01-02"}}, 303)

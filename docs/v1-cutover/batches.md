@@ -11,8 +11,12 @@ fixture results and open gates](fixtures.md).
 The [authority and consumer index](consumers.md) assigns each name below to
 its current readers, writers and retention decision, including
 [settlement checkpoints and interruption evidence](consumers.md#settlement-maintenance-window).
-The ordered names below match the candidate files exactly. **No further
-contraction authorized.** A completed batch can still have live compatibility
+The [revised host suite](acceptance.md) (`closure-suite-002`, 2027-01-01)
+verified the populated startup interruption at the 044 ledger insert,
+retention through 043 and reviewed resume to all 173 entries. Earlier native
+interruptions targeted 126. The [settlement authority change](financial.md#consumer-trace-and-retirement-conditions)
+retires a direct Role fallback without replaying historical migrations.
+**No further contraction authorized.** A completed batch can still have live compatibility
 readers, unresolved reviews or no populated witness for a particular branch.
 
 The first 170 names through `126_list_state` are present in the RC1 tree.

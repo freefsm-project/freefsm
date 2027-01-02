@@ -117,7 +117,7 @@ restart. See also [reviewed authority](authorization.md#reviewed-authority-evide
   access. An earlier Debian attempt failed a combined shutdown assertion;
   it contributes no evidence. Fresh pairing did not exercise inherited tokens.
 
-Host PostgreSQL 18.3 passes in the same suite as the authorization evidence:
+Host PostgreSQL 18.3 passes in the `3d8672b` authorization suite:
 
 * `TestAssignedContactUpgradeContinuity` simulated old anchors with retained
   tokens. An unchanged page and cursor produced no spurious delta; clearing
@@ -167,11 +167,23 @@ case above, restart blocked resubmission and original-ID lookup returned
 the accepted effect after scope loss (one POST). The two unknown Customer
 outcomes in the authority checks arose **after** upgrade.
 
-**Unobserved:** a client carrying unsent edits and an uncertain operation
-through an upgrade. To exercise that sequence, record each disposition on
-the old system before any sync, then verify reauthorization and a fresh
-snapshot after Contact invalidation without replay. No external client
-inventory or pre-v1 queue compatibility is claimed.
+**Revised host candidate, 2027-01-01:** `TestAssignedContactUpgradePendingReferenceHTTP`
+passed in [the configured `closure-suite-002` run](README.md)
+([#111 AC6](acceptance.md)). A fictional protected Notes client reopened
+with one unsent edit and one lost response. Before any further sync, the
+writer stopped and original-ID lookup confirmed the submitted edit was
+accepted. The submission log established that the other edit was unsent;
+review explicitly discarded it. Its 404 alone would have been insufficient.
+
+The fixture simulated cutover by removing the selected Contact membership
+on the same database with the installed cursor format. The old cursor
+returned 409 `purge_and_resnapshot`. The client purged credentials, cache
+and sensitive intent, retaining the submitted ID for review. A fresh
+fixture-issued bearer and cursor-free snapshot exposed only the remaining
+member with no selection. Reconciliation returned the original effect;
+both resubmissions were blocked. One Notes POST and one edit audit remained.
+This covers the reference client only. External device inventory, historical
+client compatibility and native pairing remain separate from this check.
 
 ## Verification and release gate
 

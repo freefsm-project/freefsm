@@ -42,7 +42,7 @@ func TestCreditApplicationInstalledHistoryUpgradeHTTP(t *testing.T) {
 	historyCheck(t, pool.QueryRow(ctx, `SELECT id FROM customer_credits`).Scan(&credit))
 	historyCheck(t, statusflow.New(pool).FinalizeInvoice(ctx, statusflow.Actor{ID: admin, CompanyID: company}, invoice))
 	key := newOperationKey()
-	application, err := settlement.New(pool).ApplyCredit(ctx, settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}, settlement.ApplyCreditRequest{Operation: settlement.Operation{Key: key}, InvoiceID: invoice, CreditID: credit, RequestedCents: 6000, EffectiveDate: "2026-01-02"})
+	application, err := settlement.NewHistoricalFixture(pool).ApplyCredit(ctx, settlement.Actor{ID: admin, CompanyID: company}, settlement.ApplyCreditRequest{Operation: settlement.Operation{Key: key}, InvoiceID: invoice, CreditID: credit, RequestedCents: 6000, EffectiveDate: "2026-01-02"})
 	historyCheck(t, err)
 	// This is an actual pre093 schema. Record the old reversal shape, which had
 	// no reference/note columns, without synthesizing any missing metadata.
@@ -58,7 +58,7 @@ func TestCreditApplicationInstalledHistoryUpgradeHTTP(t *testing.T) {
 	historyCheck(t, err)
 	// Real pre093 refund portions and compensations must survive unchanged too.
 	refundKey := newOperationKey()
-	refund, err := settlement.New(pool).RefundCredit(ctx, settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}, settlement.RefundCreditRequest{Operation: settlement.Operation{Key: refundKey}, CustomerID: c.ID, AmountCents: 2000, Method: settlement.Check, EffectiveDate: "2026-01-02", Reason: "Installed external refund"})
+	refund, err := settlement.NewHistoricalFixture(pool).RefundCredit(ctx, settlement.Actor{ID: admin, CompanyID: company}, settlement.RefundCreditRequest{Operation: settlement.Operation{Key: refundKey}, CustomerID: c.ID, AmountCents: 2000, Method: settlement.Check, EffectiveDate: "2026-01-02", Reason: "Installed external refund"})
 	historyCheck(t, err)
 	refundReverseKey, refundReverseID := newOperationKey(), uuid.New()
 	_, err = pool.Exec(ctx, `INSERT INTO settlement_reversals(id,company_id,operation_type,operation_id,reason,actor_id,effective_date) VALUES($1,$2,'credit_refund',$3,'Installed refund correction',$4,'2026-01-02')`, refundReverseID, company, refund.ID, admin)

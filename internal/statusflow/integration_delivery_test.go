@@ -23,7 +23,7 @@ func TestCommercialLifecycleSettledDelivery(t *testing.T) {
 	if _, err := f.db.Exec(ctx, `UPDATE invoices SET line_items='[{"title":"Work","quantity":1,"unit_price":100}]' WHERE id=$1`, f.d.DocumentID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := settlement.New(f.db).RecordPayment(ctx, settlement.Actor{ID: f.a.ID, CompanyID: f.a.CompanyID, Role: "admin"}, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: uuid.NewString()}, InvoiceID: f.d.DocumentID, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: settlement.Date(time.Now().Format("2006-01-02"))}); err != nil {
+	if _, err := settlement.NewHistoricalFixture(f.db).RecordPayment(ctx, settlement.Actor{ID: f.a.ID, CompanyID: f.a.CompanyID}, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: uuid.NewString()}, InvoiceID: f.d.DocumentID, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: settlement.Date(time.Now().Format("2006-01-02"))}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.svc.TransitionInvoice(ctx, f.a, f.d.DocumentID, f.initial); err != ErrActiveSettlement {

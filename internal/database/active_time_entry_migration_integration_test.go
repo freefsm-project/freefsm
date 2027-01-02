@@ -8,12 +8,18 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/freefsm-project/freefsm/internal/testutil"
 )
 
 func TestActiveTimeEntryMigration053PreservesAmbiguousHistory(t *testing.T) {
 	dsn := os.Getenv("FREEFSM_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("set FREEFSM_TEST_DATABASE_URL to run PostgreSQL migration tests")
+	}
+	// Separate schemas still share the catalogs inspected during initialization.
+	if os.Getenv("FREEFSM_BACKUP_TEST_ADMIN_URL") != "" {
+		dsn = testutil.InstanceDatabase(t)
 	}
 	db, ctx := activeTimeEntryMigrationDatabaseThrough052(t, dsn)
 

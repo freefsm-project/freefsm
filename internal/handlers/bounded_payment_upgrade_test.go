@@ -38,7 +38,7 @@ func TestBoundedPaymentInstalledReceiptAmbiguityHTTP(t *testing.T) {
 	i := client.Invoice.Create().SetCompanyID(company).SetCustomerID(c.ID).SetTitle("Retained ambiguous Payments").SetStatusID(status).SetInvoiceDate(time.Now()).SetDueDate(time.Time{}).SetLineItems(`[{"title":"Work","quantity":1,"unit_price":100}]`).SaveX(ctx)
 	op := "50000000-0000-4000-a000-000000000017"
 	for _, key := range []string{op, strings.ToUpper(op)} {
-		if _, err := settlement.New(pool).RecordPayment(ctx, settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: key}, InvoiceID: i.ID, AmountCents: 1000, Method: settlement.Cash, ReceivedDate: "2026-01-02"}); err != nil {
+		if _, err := settlement.NewHistoricalFixture(pool).RecordPayment(ctx, settlement.Actor{ID: admin, CompanyID: company}, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: key}, InvoiceID: i.ID, AmountCents: 1000, Method: settlement.Cash, ReceivedDate: "2026-01-02"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -148,7 +148,7 @@ func testInstalledPaymentUpgrade(t *testing.T, collision bool) {
 	if !unknown {
 		t.Fatal("upgrade invented receipt metadata")
 	}
-	replayed, err := settlement.New(pool).RecordPayment(ctx, settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: op}, InvoiceID: i.ID, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: "2020-01-02", Reference: "installed reference", Notes: "installed note"})
+	replayed, err := settlement.NewHistoricalFixture(pool).RecordPayment(ctx, settlement.Actor{ID: admin, CompanyID: company}, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: op}, InvoiceID: i.ID, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: "2020-01-02", Reference: "installed reference", Notes: "installed note"})
 	if err != nil {
 		t.Fatalf("installed intent cannot reconcile: %v", err)
 	}

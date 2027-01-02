@@ -147,8 +147,13 @@ or session routes. It preserves runtime behavior and adds regression coverage.
 
 ## Reviewed authority evidence — 2027-01-01
 
-Candidate `3d8672b` (development builds). Pairs below are receipt SHA-256 prefixes in
-Debian 13 / FreeBSD 14.5 order, PostgreSQL 16.16. The pending state in
+Candidate `3d8672b` (development builds). The 2027-01-01 review checked
+existing receipts against their pinned guest programs. The Customer and
+populated pairing runs used the same application binaries as this candidate
+(SHA-256 prefixes `d8be3f0b4228` / `0d5624ab9068`). These foreground checks
+do not exercise the revised FreeBSD service definition. Receipt SHA-256
+prefixes below follow Debian 13 / FreeBSD 14.5 order, PostgreSQL 16.16.
+The pending state in
 [fixtures](fixtures.md) precedes the following **separate continuations**.
 
 * Matching assignments (`5ad1bfefc8b8` / `5530bcd524ab`): in both migration
@@ -159,6 +164,10 @@ Debian 13 / FreeBSD 14.5 order, PostgreSQL 16.16. The pending state in
   Fresh logins confirmed protected review 200, legacy-only review 403, disabled
   denial, forced change, two exact downloads and two uploader denials.
   These fixture decisions supply no general mapping from a label.
+* Populated matching pairings (`afa9739b9021` / `e4438ec61245`): in each
+  mode the restart comparison matched every column of every prior audit row.
+  The only additions were two sets of pairing start, approval and redemption
+  events. This verifies retention; the check attempted no audit mutations.
 * `primary` (`e863687eed76` / `dd77c1b3fd37`): offline approval of four
   accounts at 109 entries, separate ordered assignment review and maintenance
   audit binding preceded resumption and repeat to 173 in both modes.
@@ -166,9 +175,13 @@ Debian 13 / FreeBSD 14.5 order, PostgreSQL 16.16. The pending state in
   limited grants, two Invoice viewers, File reader 200 and uploader 403.
   In both modes a real Customer create with injected audit failure returned
   409; revocation during an observed lock wait returned 403. Neither left a
-  Customer or success audit; two receipts remained unknown. The 303 control
-  retained one Customer, audit and receipt across restart. Temporary grants
-  and the failure trigger were database instrumentation.
+  Customer or success audit. Before restart and again after fresh login,
+  `GET /web-actions/{operation_id}` returned each of the three original IDs.
+  Both rejected requests returned `unknown` with effect ID zero. The 303
+  control returned `saved` with the original Customer ID. One Customer,
+  receipt and success audit remained linked and unchanged across restart.
+  No submission was retried; an unknown outcome cannot authorize a repeat.
+  Temporary grants and the failure trigger were database instrumentation.
 
 Host PostgreSQL 18.3 passes (suite events SHA-256
 `d8285cbaa2e6cb6243c02473c2133833434387e5bcb8faab2a7a3cec1021c6cc`):
@@ -189,12 +202,34 @@ Host PostgreSQL 18.3 passes (suite events SHA-256
   and `TestNotesReceiptRetentionAndRestartHTTP` provide separate fault and
   receipt coverage.
 
-**Remaining [native gate](qualification.md#native-acceptance-gates):** verify
-rendered authenticated matching activation and access after restart on both
-targets. Compare operation recovery by original ID and audit immutability
-there. HTTP forms, persisted receipt counts and host tests cover separate
-observations. The two unknown outcomes cannot authorize a repeat. These
-samples do not clear every retained compatibility consumer for removal.
+**Revised host candidate, 2027-01-01:** the [configured `closure-suite-002` run](README.md)
+passed the following checks separately from the `3d8672b` evidence above.
+
+* `TestReviewedAuthorizationCutoverRestartBrowser` rendered three approvals
+  and one activation. Fresh logins after restarting the browser and HTTP
+  stack against the same upgraded database confirmed the reviewed Roles and
+  grants, disabled login denial, editor review 403 and distinct billing field
+  visibility. The original operation ID still identified one saved Customer,
+  receipt and success audit. Audit UPDATE, DELETE and TRUNCATE were rejected
+  before and after restart. This fixture did not restart a native service.
+* The `fe7dfa8` settlement trace above is historical. `TestSettlementRequiresBoundActor`
+  rejected missing or mismatched actor bindings for direct reads and writes.
+  `TestHistoricalSettlementFixtureRejectsBoundRequests` kept the historical
+  `RecordPayment` and Invoice read paths isolated from bound requests.
+  `TestDirectSettlementRechecksRevokedFacetsAndRefund` retained parent access
+  but revoked settlement and credit grants. The same actor then lost both
+  Invoice and Customer settlement reads; refund attempts with the original
+  and a new key were denied, leaving only the first refund.
+
+**Remaining [native gate](qualification.md#native-acceptance-gates)
+([#109 AC9 and #111 AC10](acceptance.md)):** on both
+targets in explicit and startup modes, render the authenticated matching
+review and activation in a browser. Compare approvals, access decisions and
+File downloads with the HTTP observations, then repeat the access checks
+after restart with fresh logins. Verify rejection of audit UPDATE, DELETE
+and TRUNCATE on the upgraded native databases. The host mutation checks
+and native retention checks establish separate facts. These samples do
+not clear every retained compatibility consumer for removal.
 
 ## Blocked before physical contraction or release
 

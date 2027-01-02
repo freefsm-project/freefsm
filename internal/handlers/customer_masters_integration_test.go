@@ -322,7 +322,7 @@ func TestCustomerReceivablesAgingAndIndependentVisibilityHTTP(t *testing.T) {
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	pay := func(id, amount int64, key string) {
 		t.Helper()
-		_, err := settlement.New(pool).RecordPayment(ctx, settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}, settlement.RecordPaymentRequest{
+		_, err := settlement.NewHistoricalFixture(pool).RecordPayment(ctx, settlement.Actor{ID: admin, CompanyID: company}, settlement.RecordPaymentRequest{
 			Operation: settlement.Operation{Key: key}, InvoiceID: id, AmountCents: amount,
 			Method: settlement.Cash, ReceivedDate: settlement.Date(today.Format(time.DateOnly)),
 		})

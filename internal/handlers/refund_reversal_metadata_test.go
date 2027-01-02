@@ -57,7 +57,7 @@ func TestRefundInstalledReversalAdmissionHTTP(t *testing.T) {
 	var payment uuid.UUID
 	historyCheck(t, pool.QueryRow(ctx, `SELECT id FROM invoice_payments`).Scan(&payment))
 	key := newOperationKey()
-	result, err := settlement.New(pool).ReversePayment(ctx, settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}, settlement.ReverseRequest{Operation: settlement.Operation{Key: key}, ID: payment, CustomerID: c.ID, EffectiveDate: "2026-01-03", Reason: "Historical prose retained"})
+	result, err := settlement.NewHistoricalFixture(pool).ReversePayment(ctx, settlement.Actor{ID: admin, CompanyID: company}, settlement.ReverseRequest{Operation: settlement.Operation{Key: key}, ID: payment, CustomerID: c.ID, EffectiveDate: "2026-01-03", Reason: "Historical prose retained"})
 	historyCheck(t, err)
 	v := url.Values{"idempotency_key": {key}, "date": {"2026-01-03"}, "reason": {"Historical prose retained"}}
 	documentTransactionRequest(t, web, cookie, "POST", path+"/"+payment.String()+"/reverse", v, 303)

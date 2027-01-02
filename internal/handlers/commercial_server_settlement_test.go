@@ -33,13 +33,13 @@ func TestCommercialServerSettlementLocksAPI(t *testing.T) {
 			path := fmt.Sprintf("/invoices/%d", created.ID)
 			read := func() string { return lifecycleCall(t, api, token, "GET", path, "", 200) }
 			matrixTransition(t, api, token, path, j.ID, matrixState(t, read()), "invoice:invoiced", "finalize", 200)
-			svc := settlement.New(pool)
+			svc := settlement.NewHistoricalFixture(pool)
 			date := settlement.Date(time.Now().Format("2006-01-02"))
-			actor := settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}
+			actor := settlement.Actor{ID: admin, CompanyID: company}
 			if source == "allocation" {
 				_, err = svc.RecordPayment(ctx, actor, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, InvoiceID: created.ID, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: date})
 			} else {
-				_, err = svc.RecordCustomerPayment(ctx, authorization.Actor{UserID: admin, Channel: "web"}, c.ID, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: date})
+				_, err = settlement.New(pool).RecordCustomerPayment(ctx, authorization.Actor{UserID: admin, Channel: "web"}, c.ID, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: date})
 				historyCheck(t, err)
 				var credit uuid.UUID
 				historyCheck(t, pool.QueryRow(ctx, `SELECT id FROM customer_credits WHERE customer_id=$1`, c.ID).Scan(&credit))
@@ -173,10 +173,10 @@ func TestCommercialServerSettlementCommitOrdersAPI(t *testing.T) {
 						}
 					}
 					date := settlement.Date(time.Now().Format("2006-01-02"))
-					svc := settlement.New(pool)
+					svc := settlement.NewHistoricalFixture(pool)
 					var credit uuid.UUID
 					if source == "credit application" {
-						_, err := svc.RecordCustomerPayment(ctx, authorization.Actor{UserID: admin, Channel: "web"}, c.ID, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: date})
+						_, err := settlement.New(pool).RecordCustomerPayment(ctx, authorization.Actor{UserID: admin, Channel: "web"}, c.ID, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: date})
 						historyCheck(t, err)
 						historyCheck(t, pool.QueryRow(ctx, `SELECT id FROM customer_credits WHERE customer_id=$1`, c.ID).Scan(&credit))
 					}
@@ -187,7 +187,7 @@ func TestCommercialServerSettlementCommitOrdersAPI(t *testing.T) {
 							w := serviceAPIRequest(api, token, "POST", path+"/payments", map[string]any{"operation_id": newOperationKey(), "job_id": j.ID, "amount": "25.00", "method": "cash", "date": string(date)})
 							paid <- w.Code == 200
 						} else {
-							_, err := svc.ApplyCredit(ctx, settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}, settlement.ApplyCreditRequest{Operation: settlement.Operation{Key: newOperationKey()}, InvoiceID: created.ID, CreditID: credit, RequestedCents: 2500, EffectiveDate: date})
+							_, err := svc.ApplyCredit(ctx, settlement.Actor{ID: admin, CompanyID: company}, settlement.ApplyCreditRequest{Operation: settlement.Operation{Key: newOperationKey()}, InvoiceID: created.ID, CreditID: credit, RequestedCents: 2500, EffectiveDate: date})
 							paid <- err == nil
 						}
 					}

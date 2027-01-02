@@ -73,17 +73,13 @@ type CustomerSettlement struct {
 }
 
 func (s *Service) InvoiceSettlement(ctx context.Context, actor Actor, invoiceID int64) (InvoiceSettlement, error) {
-	if err := authorize(actor); err != nil {
-		return InvoiceSettlement{}, err
-	}
-	return s.invoiceSettlement(ctx, actor, invoiceID)
+	return s.GrantedInvoiceSettlement(ctx, actor, invoiceID)
 }
 
 // GrantedInvoiceSettlement is the installed detail-page read projection. It
-// intersects independent settlement View with current parent/archived access;
-// it does not alter the legacy settlement command policy.
+// intersects independent settlement View with current parent/archived access.
 func (s *Service) GrantedInvoiceSettlement(ctx context.Context, actor Actor, invoiceID int64) (InvoiceSettlement, error) {
-	req, ok := authorization.FromContext(ctx)
+	req, ok := s.boundRequest(ctx, actor)
 	if !ok {
 		return InvoiceSettlement{}, ErrForbidden
 	}
@@ -157,16 +153,13 @@ func (s *Service) invoiceSettlement(ctx context.Context, actor Actor, invoiceID 
 }
 
 func (s *Service) CustomerSettlement(ctx context.Context, actor Actor, customerID int64) (CustomerSettlement, error) {
-	if err := authorize(actor); err != nil {
-		return CustomerSettlement{}, err
-	}
-	return s.customerSettlement(ctx, actor, customerID)
+	return s.CustomerMasterSettlement(ctx, actor, customerID)
 }
 
 // CustomerMasterSettlement is the independently granted Customer dashboard
-// projection. Legacy document workflows migrate in their owning slices.
+// projection.
 func (s *Service) CustomerMasterSettlement(ctx context.Context, actor Actor, customerID int64) (CustomerSettlement, error) {
-	request, ok := authorization.FromContext(ctx)
+	request, ok := s.boundRequest(ctx, actor)
 	if !ok {
 		return CustomerSettlement{}, ErrForbidden
 	}

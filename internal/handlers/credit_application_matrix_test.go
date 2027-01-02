@@ -35,7 +35,7 @@ func newCreditMatrix(t *testing.T) *creditMatrix {
 	pool, client, web, sessions, company, admin := permissionHTTPFixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	f := &creditMatrix{pool: pool, web: web, ctx: ctx, cookie: sessionCookie(t, ctx, sessions, admin), actor: settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}}
+	f := &creditMatrix{pool: pool, web: web, ctx: ctx, cookie: sessionCookie(t, ctx, sessions, admin), actor: settlement.Actor{ID: admin, CompanyID: company}}
 	c := client.Customer.Create().SetCompanyID(company).SetDisplayName("Credit matrix").SaveX(ctx)
 	f.customer = c.ID
 	f.post(t, creditCommand{fmt.Sprintf("/customers/%d/payments", c.ID), url.Values{"idempotency_key": {newOperationKey()}, "amount": {"100.00"}, "method": {"cash"}, "date": {"2026-01-02"}}}, 303)
@@ -109,7 +109,7 @@ func (f *creditMatrix) ordered(t *testing.T, first, second creditCommand) (*http
 
 func (f *creditMatrix) balances(t *testing.T, due, available, cash int64) {
 	t.Helper()
-	svc := settlement.New(f.pool)
+	svc := settlement.NewHistoricalFixture(f.pool)
 	i, err := svc.InvoiceSettlement(f.ctx, f.actor, f.invoice)
 	historyCheck(t, err)
 	c, err := svc.CustomerSettlement(f.ctx, f.actor, f.customer)

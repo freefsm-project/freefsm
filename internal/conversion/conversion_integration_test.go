@@ -470,8 +470,8 @@ func TestCanonicalMoneyAndTombstoneGuardsIntegration(t *testing.T) {
 	if _, err = f.db.Pool.Exec(ctx, `INSERT INTO invoice_payments(id,company_id,customer_id,invoice_id,amount_cents,method,received_date,actor_id) VALUES($1,$2,$3,$4,1,'cash',CURRENT_DATE,$5)`, uuid.New(), f.company, f.customer, r.InvoiceID, f.admin); err == nil {
 		t.Fatal("direct settlement insert accepted hidden invoice")
 	}
-	settlements := settlement.New(f.db.Pool)
-	settlementActor := settlement.Actor{ID: f.admin, CompanyID: f.company, Role: "admin"}
+	settlements := settlement.NewHistoricalFixture(f.db.Pool)
+	settlementActor := settlement.Actor{ID: f.admin, CompanyID: f.company}
 	if _, err = settlements.RecordPayment(ctx, settlementActor, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: uuid.NewString()}, InvoiceID: r.InvoiceID, AmountCents: 1, Method: settlement.Cash, ReceivedDate: settlement.Date(time.Now().Format("2006-01-02"))}); !errors.Is(err, settlement.ErrHidden) {
 		t.Fatalf("hidden payment error=%v", err)
 	}

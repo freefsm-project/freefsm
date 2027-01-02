@@ -19,7 +19,6 @@ import (
 
 type settlementService interface {
 	RecordBoundedPayment(context.Context, settlement.Actor, settlement.RecordPaymentRequest) (settlement.Result, error)
-	RecordPayment(context.Context, settlement.Actor, settlement.RecordPaymentRequest) (settlement.Result, error)
 	ApplyCredit(context.Context, settlement.Actor, settlement.ApplyCreditRequest) (settlement.Result, error)
 	RefundCredit(context.Context, settlement.Actor, settlement.RefundCreditRequest) (settlement.Result, error)
 	ReversePayment(context.Context, settlement.Actor, settlement.ReverseRequest) (settlement.Result, error)
@@ -36,7 +35,7 @@ func settlementActor(ctx context.Context) (settlement.Actor, bool) {
 	if !ok || u == nil {
 		return settlement.Actor{}, false
 	}
-	return settlement.Actor{ID: u.ID, CompanyID: u.CompanyID, Role: u.Role}, true
+	return settlement.Actor{ID: u.ID, CompanyID: u.CompanyID}, true
 }
 
 func parseCents(value string) (int64, error) {

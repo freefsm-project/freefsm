@@ -42,7 +42,7 @@ func TestLeaseBillingRevisionGeneratedExceptions(t *testing.T) {
 	var void int64
 	historyCheck(t, pool.QueryRow(ctx, `SELECT id FROM statuses WHERE company_id=$1 AND category_key='invoice:void' AND is_category_default`, company).Scan(&void))
 	historyCheck(t, flow.TransitionInvoice(ctx, fa, voided, void))
-	_, err := settlement.New(pool).RecordPayment(ctx, settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: "billing-revision-paid-original"}, InvoiceID: paid, AmountCents: 5250, Method: settlement.Cash, ReceivedDate: "2024-04-01"})
+	_, err := settlement.NewHistoricalFixture(pool).RecordPayment(ctx, settlement.Actor{ID: admin, CompanyID: company}, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: "billing-revision-paid-original"}, InvoiceID: paid, AmountCents: 5250, Method: settlement.Cash, ReceivedDate: "2024-04-01"})
 	historyCheck(t, err)
 	tables := []string{"invoices", "lease_finalizations", "lease_invoice_generations", "invoice_payments", "payment_invoice_allocations"}
 	original := historyDurableRows(t, pool, tables)

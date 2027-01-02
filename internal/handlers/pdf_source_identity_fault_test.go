@@ -140,8 +140,8 @@ func TestPDFSourceDocumentABAAPI(t *testing.T) {
 	fieldPost(t, web, cookie, documentPath+"/finalize", commercialReviewedValues(t, web, cookie, documentPath, url.Values{}), 303)
 	settlementReview := call("GET", path+"/source", "", 200)["data"].(map[string]any)["source_token"].(string)
 	settlementVersion := call("POST", path+"/generate", intent(newOperationKey(), settlementReview), 200)["data"].(map[string]any)["version_id"]
-	svc := settlement.New(pool)
-	actor := settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}
+	svc := settlement.NewHistoricalFixture(pool)
+	actor := settlement.Actor{ID: admin, CompanyID: company}
 	payment, err := svc.RecordPayment(ctx, actor, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, InvoiceID: i.ID, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: "2026-01-02"})
 	historyCheck(t, err)
 	_, err = svc.ReversePayment(ctx, actor, settlement.ReverseRequest{Operation: settlement.Operation{Key: newOperationKey()}, ID: payment.ID, InvoiceID: i.ID, EffectiveDate: "2026-01-02", Reason: "Correct receipt"})

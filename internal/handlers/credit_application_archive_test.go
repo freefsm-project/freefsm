@@ -25,8 +25,8 @@ func TestCreditApplicationArchivedCustomerLegacyWriters(t *testing.T) {
 	historyCheck(t, pool.QueryRow(ctx, `SELECT id FROM invoices`).Scan(&invoice))
 	historyCheck(t, pool.QueryRow(ctx, `SELECT id,source_payment_id FROM customer_credits`).Scan(&credit, &payment))
 	historyCheck(t, statusflow.New(pool).FinalizeInvoice(ctx, statusflow.Actor{ID: admin, CompanyID: company}, invoice))
-	svc := settlement.New(pool)
-	actor := settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}
+	svc := settlement.NewHistoricalFixture(pool)
+	actor := settlement.Actor{ID: admin, CompanyID: company}
 	date := settlement.Date("2026-01-02")
 	refund, err := svc.RefundCredit(ctx, actor, settlement.RefundCreditRequest{Operation: settlement.Operation{Key: newOperationKey()}, CustomerID: c.ID, AmountCents: 1000, Method: settlement.Cash, EffectiveDate: date, Reason: "Historical refund"})
 	historyCheck(t, err)

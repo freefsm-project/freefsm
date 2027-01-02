@@ -3,8 +3,6 @@ package settlement
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,7 +31,6 @@ var (
 
 type Actor struct {
 	ID, CompanyID int64
-	Role          string
 }
 type Operation struct {
 	Key string
@@ -96,11 +93,18 @@ type Service struct {
 
 func New(db *pgxpool.Pool) *Service { return &Service{db: db, now: time.Now} }
 
+// The request must identify the same user and installation. Commands derive
+// company and current grants from the principal inside the transaction.
+func (s *Service) boundRequest(ctx context.Context, actor Actor) (authorization.Request, bool) {
+	req, ok := authorization.FromContext(ctx)
+	return req, ok && req.Service != nil && req.Service.Pool == s.db && actor.ID > 0 && req.Actor.UserID == actor.ID
+}
+
 // RecordBoundedPayment accepts the full fixed amount or rejects it. It never
 // creates Customer Credit and uses the same immutable settlement writer.
 func (s *Service) RecordBoundedPayment(ctx context.Context, actor Actor, req RecordPaymentRequest) (Result, error) {
-	current, ok := authorization.FromContext(ctx)
-	if !ok || current.Actor.UserID != actor.ID {
+	current, ok := s.boundRequest(ctx, actor)
+	if !ok {
 		return Result{}, ErrForbidden
 	}
 	receipt, err := s.AcceptBoundedPayment(ctx, current.Actor, req.InvoiceID, BoundedIntent{OperationID: req.Operation.Key, Amount: fmt.Sprintf("%d.%02d", req.AmountCents/100, req.AmountCents%100), Method: req.Method, Date: req.ReceivedDate, Reference: req.Reference, Note: req.Notes, OtherDescription: req.OtherDescription})
@@ -120,18 +124,6 @@ func (s *Service) RecordBoundedPayment(ctx context.Context, actor Actor, req Rec
 	default:
 		return Result{}, ErrInvalidAmount
 	}
-}
-
-func (s *Service) RecordPayment(ctx context.Context, actor Actor, req RecordPaymentRequest) (Result, error) {
-	if err := authorize(actor); err != nil {
-		return Result{}, err
-	}
-	if req.AmountCents <= 0 || !validMethod(req.Method) {
-		return Result{}, ErrInvalidAmount
-	}
-	return s.transact(ctx, actor, "record_payment", req.Operation, req, func(tx pgx.Tx, today time.Time) (Result, error) {
-		return writePayment(ctx, tx, actor, req, today, false)
-	})
 }
 
 // writePayment is the single receipt/allocation/projection writer for both
@@ -224,22 +216,12 @@ func writeReceipt(ctx context.Context, tx pgx.Tx, actor Actor, req RecordPayment
 }
 
 func (s *Service) ApplyCredit(ctx context.Context, actor Actor, req ApplyCreditRequest) (Result, error) {
-	if current, ok := authorization.FromContext(ctx); ok {
-		if current.Actor.UserID != actor.ID {
-			return Result{}, ErrForbidden
-		}
-		return s.applicationCommand(ctx, current.Actor, "credit.apply", "apply_credit", req.Operation, req.InvoiceID, req, func(tx pgx.Tx, verified Actor, today time.Time) (Result, error) {
-			return writeCreditApplication(ctx, tx, verified, req, today)
-		})
+	current, ok := s.boundRequest(ctx, actor)
+	if !ok {
+		return Result{}, ErrForbidden
 	}
-	if err := authorize(actor); err != nil {
-		return Result{}, err
-	}
-	if req.RequestedCents <= 0 {
-		return Result{}, ErrInvalidAmount
-	}
-	return s.transact(ctx, actor, "apply_credit", req.Operation, req, func(tx pgx.Tx, today time.Time) (Result, error) {
-		return writeCreditApplication(ctx, tx, actor, req, today)
+	return s.applicationCommand(ctx, current.Actor, "credit.apply", "apply_credit", req.Operation, req.InvoiceID, req, func(tx pgx.Tx, verified Actor, today time.Time) (Result, error) {
+		return writeCreditApplication(ctx, tx, verified, req, today)
 	})
 }
 
@@ -298,22 +280,12 @@ func writeCreditApplication(ctx context.Context, tx pgx.Tx, actor Actor, req App
 }
 
 func (s *Service) RefundCredit(ctx context.Context, actor Actor, req RefundCreditRequest) (Result, error) {
-	if current, ok := authorization.FromContext(ctx); ok {
-		if current.Actor.UserID != actor.ID {
-			return Result{}, ErrForbidden
-		}
-		return s.refundCommand(ctx, current.Actor, "credit.refund", "refund_credit", req.Operation, "customer", req.CustomerID, req, func(tx pgx.Tx, verified Actor, today time.Time) (Result, error) {
-			return writeRefund(ctx, tx, verified, req, today)
-		})
+	current, ok := s.boundRequest(ctx, actor)
+	if !ok {
+		return Result{}, ErrForbidden
 	}
-	if err := authorize(actor); err != nil {
-		return Result{}, err
-	}
-	if req.AmountCents <= 0 || !validMethod(req.Method) || strings.TrimSpace(req.Reason) == "" {
-		return Result{}, ErrInvalidAmount
-	}
-	return s.transact(ctx, actor, "refund_credit", req.Operation, req, func(tx pgx.Tx, today time.Time) (Result, error) {
-		return writeRefund(ctx, tx, actor, req, today)
+	return s.refundCommand(ctx, current.Actor, "credit.refund", "refund_credit", req.Operation, "customer", req.CustomerID, req, func(tx pgx.Tx, verified Actor, today time.Time) (Result, error) {
+		return writeRefund(ctx, tx, verified, req, today)
 	})
 }
 
@@ -381,51 +353,40 @@ func (s *Service) ReversePayment(ctx context.Context, a Actor, r ReverseRequest)
 	return s.reverse(ctx, a, "payment", r, true)
 }
 func (s *Service) ReverseCreditApplication(ctx context.Context, a Actor, r ReverseRequest) (Result, error) {
-	if current, ok := authorization.FromContext(ctx); ok {
-		if current.Actor.UserID != a.ID {
-			return Result{}, ErrForbidden
-		}
-		return s.applicationCommand(ctx, current.Actor, "credit.application.reverse", "reverse_credit_application", r.Operation, r.InvoiceID, r, func(tx pgx.Tx, verified Actor, today time.Time) (Result, error) {
-			if strings.TrimSpace(r.Reason) == "" {
-				return Result{}, errors.New("reversal reason is required")
-			}
-			return reverseSettlement(ctx, tx, verified, "credit_application", r, today, false)
-		})
+	current, ok := s.boundRequest(ctx, a)
+	if !ok {
+		return Result{}, ErrForbidden
 	}
-	return s.reverse(ctx, a, "credit_application", r, false)
+	return s.applicationCommand(ctx, current.Actor, "credit.application.reverse", "reverse_credit_application", r.Operation, r.InvoiceID, r, func(tx pgx.Tx, verified Actor, today time.Time) (Result, error) {
+		if strings.TrimSpace(r.Reason) == "" {
+			return Result{}, errors.New("reversal reason is required")
+		}
+		return reverseSettlement(ctx, tx, verified, "credit_application", r, today, false)
+	})
 }
+
 func (s *Service) ReverseRefund(ctx context.Context, a Actor, r ReverseRequest) (Result, error) {
 	return s.reverse(ctx, a, "credit_refund", r, false)
 }
 
 func (s *Service) reverse(ctx context.Context, actor Actor, kind string, req ReverseRequest, checkDeps bool) (Result, error) {
-	if current, ok := authorization.FromContext(ctx); ok {
-		if current.Actor.UserID != actor.ID {
-			return Result{}, ErrForbidden
+	current, ok := s.boundRequest(ctx, actor)
+	if !ok {
+		return Result{}, ErrForbidden
+	}
+	permission := "credit.refund.reverse"
+	targetType, targetID := "customer", req.CustomerID
+	if kind == "payment" {
+		permission = "payment.reverse"
+		if req.InvoiceID != 0 {
+			targetType, targetID = "invoice", req.InvoiceID
 		}
-		permission := "credit.refund.reverse"
-		targetType, targetID := "customer", req.CustomerID
-		if kind == "payment" {
-			permission = "payment.reverse"
-			if req.InvoiceID != 0 {
-				targetType, targetID = "invoice", req.InvoiceID
-			}
+	}
+	return s.refundCommand(ctx, current.Actor, permission, "reverse_"+kind, req.Operation, targetType, targetID, req, func(tx pgx.Tx, verified Actor, today time.Time) (Result, error) {
+		if strings.TrimSpace(req.Reason) == "" {
+			return Result{}, errors.New("reversal reason is required")
 		}
-		return s.refundCommand(ctx, current.Actor, permission, "reverse_"+kind, req.Operation, targetType, targetID, req, func(tx pgx.Tx, verified Actor, today time.Time) (Result, error) {
-			if strings.TrimSpace(req.Reason) == "" {
-				return Result{}, errors.New("reversal reason is required")
-			}
-			return reverseSettlement(ctx, tx, verified, kind, req, today, checkDeps)
-		})
-	}
-	if err := authorize(actor); err != nil {
-		return Result{}, err
-	}
-	if strings.TrimSpace(req.Reason) == "" {
-		return Result{}, errors.New("reversal reason is required")
-	}
-	return s.transact(ctx, actor, "reverse_"+kind, req.Operation, req, func(tx pgx.Tx, today time.Time) (Result, error) {
-		return reverseSettlement(ctx, tx, actor, kind, req, today, checkDeps)
+		return reverseSettlement(ctx, tx, verified, kind, req, today, checkDeps)
 	})
 }
 
@@ -624,87 +585,8 @@ func logActivity(ctx context.Context, tx pgx.Tx, a Actor, typ string, objectID i
 	_, err := tx.Exec(ctx, `INSERT INTO activity_logs(company_id,actor_id,action,object_type,object_id,metadata) VALUES($1,$2,$3,$4,$5,$6)`, a.CompanyID, a.ID, action, typ, objectID, metadata)
 	return err
 }
-func authorize(a Actor) error {
-	if a.ID <= 0 || a.CompanyID <= 0 || (a.Role != "admin" && a.Role != "dispatcher") {
-		return ErrForbidden
-	}
-	return nil
-}
 func validMethod(m PaymentMethod) bool {
 	return m == Cash || m == Check || m == CreditCard || m == Transfer || m == Other
-}
-
-func (s *Service) transact(ctx context.Context, a Actor, operation string, op Operation, request any, fn func(pgx.Tx, time.Time) (Result, error)) (Result, error) {
-	if strings.TrimSpace(op.Key) == "" {
-		return Result{}, errors.New("idempotency key is required")
-	}
-	canonical, err := semanticJSON(request)
-	if err != nil {
-		return Result{}, err
-	}
-	sum := sha256.Sum256(canonical)
-	fingerprint := hex.EncodeToString(sum[:])
-	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
-	if err != nil {
-		return Result{}, err
-	}
-	defer tx.Rollback(ctx)
-	// Commercial and Job-anchor writers share this fence before taking any
-	// Customer/Invoice row locks; settlement cannot invert their lock order.
-	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(190019)`); err != nil {
-		return Result{}, err
-	}
-	// Serialize contenders before checking/inserting the key. Unlike a bare unique
-	// constraint, the loser can replay the committed result instead of surfacing 23505.
-	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, fmt.Sprintf("%d:%s:%s", a.CompanyID, operation, op.Key)); err != nil {
-		return Result{}, err
-	}
-	var existing string
-	var resultID *uuid.UUID
-	var resultJSON []byte
-	err = tx.QueryRow(ctx, `SELECT request_fingerprint,result_id,result_json FROM settlement_idempotency WHERE company_id=$1 AND operation=$2 AND idempotency_key=$3 FOR UPDATE`, a.CompanyID, operation, op.Key).Scan(&existing, &resultID, &resultJSON)
-	if err == nil {
-		if existing != fingerprint {
-			return Result{}, ErrIdempotencyConflict
-		}
-		if resultID == nil {
-			return Result{}, errors.New("idempotent operation incomplete")
-		}
-		var replay Result
-		if err := json.Unmarshal(resultJSON, &replay); err != nil {
-			return Result{}, err
-		}
-		return replay, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return Result{}, err
-	}
-	if _, err = tx.Exec(ctx, `INSERT INTO settlement_idempotency(company_id,operation,idempotency_key,request_fingerprint) VALUES($1,$2,$3,$4)`, a.CompanyID, operation, op.Key, fingerprint); err != nil {
-		return Result{}, err
-	}
-	var zone string
-	if err = tx.QueryRow(ctx, `SELECT timezone FROM company_settings WHERE company_id=$1`, a.CompanyID).Scan(&zone); err != nil {
-		return Result{}, err
-	}
-	loc, err := time.LoadLocation(zone)
-	if err != nil {
-		return Result{}, fmt.Errorf("invalid company timezone: %w", err)
-	}
-	result, err := fn(tx, s.now().In(loc))
-	if err != nil {
-		return Result{}, err
-	}
-	resultJSON, err = json.Marshal(result)
-	if err != nil {
-		return Result{}, err
-	}
-	if _, err = tx.Exec(ctx, `UPDATE settlement_idempotency SET result_id=$1,result_json=$2 WHERE company_id=$3 AND operation=$4 AND idempotency_key=$5`, result.ID, resultJSON, a.CompanyID, operation, op.Key); err != nil {
-		return Result{}, err
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return Result{}, err
-	}
-	return result, nil
 }
 
 func semanticJSON(request any) ([]byte, error) {

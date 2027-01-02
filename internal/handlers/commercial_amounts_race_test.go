@@ -19,7 +19,7 @@ func TestCommercialAdjustmentWinsRaceSettlementUsesAcceptedRevision(t *testing.T
 	c := client.Customer.Create().SetCompanyID(company).SetDisplayName("Adjustment race customer").SaveX(ctx)
 	documentTransactionRequest(t, router, cookie, "POST", "/invoices", url.Values{"customer_id": {fmt.Sprint(c.ID)}, "title": {"Adjustment race"}, "invoice_date": {"2026-10-15"}, "tax_rate": {"0"}, "line_items": {`[{"title":"Work","quantity":1,"unit_price":100}]`}}, 303)
 	inv := client.Invoice.Query().OnlyX(ctx)
-	actor := settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}
+	actor := settlement.Actor{ID: admin, CompanyID: company}
 	if err := statusflow.New(pool).FinalizeInvoice(ctx, statusflow.Actor{ID: admin, CompanyID: company, Role: "admin"}, inv.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestCommercialAdjustmentWinsRaceSettlementUsesAcceptedRevision(t *testing.T
 	}
 	paid := make(chan error, 1)
 	go func() {
-		_, err := settlement.New(pool).RecordPayment(ctx, actor, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, InvoiceID: inv.ID, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: settlement.Date(time.Now().Format("2006-01-02"))})
+		_, err := settlement.NewHistoricalFixture(pool).RecordPayment(ctx, actor, settlement.RecordPaymentRequest{Operation: settlement.Operation{Key: newOperationKey()}, InvoiceID: inv.ID, AmountCents: 2500, Method: settlement.Cash, ReceivedDate: settlement.Date(time.Now().Format("2006-01-02"))})
 		paid <- err
 	}()
 	commercialWaiters(t, ctx, pool, editor, 1)
@@ -65,7 +65,7 @@ func TestCommercialAdjustmentWinsRaceSettlementUsesAcceptedRevision(t *testing.T
 	if err := <-paid; err != nil {
 		t.Fatal(err)
 	}
-	view, err := settlement.New(pool).InvoiceSettlement(ctx, actor, inv.ID)
+	view, err := settlement.NewHistoricalFixture(pool).InvoiceSettlement(ctx, actor, inv.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

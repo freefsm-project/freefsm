@@ -149,8 +149,8 @@ func conversionProtectedReference(t *testing.T, scenario string) {
 				Action  string `json:"action"`
 			}
 			historyCheck(t, json.NewDecoder(r.Body).Decode(&in))
-			svc := settlement.New(pool)
-			actor := settlement.Actor{ID: admin, CompanyID: company, Role: "admin"}
+			svc := settlement.NewHistoricalFixture(pool)
+			actor := settlement.Actor{ID: admin, CompanyID: company}
 			date := settlement.Date(time.Now().Format("2006-01-02"))
 			switch in.Action {
 			case "payment":
