@@ -4,7 +4,8 @@
 and [#18](https://github.com/freefsm-project/freefsm/issues/18) (OPS-03,
 OPS-04, TEST-05) govern these [qualification checks](qualification.md).
 The results cover Debian 13 and FreeBSD 14.5 with PostgreSQL 16.16 on
-isolated synthetic installations. These are development cross-builds of
+isolated synthetic installations. Except for the separate AC5 rerun, the
+results and hashes below cover development cross-builds of
 `3d8672b8822e5db2b981e177a6b577fcfffab8d5`, frozen manifest SHA-256
 `4f5b7b7ed34b5071e6cf822f0385c52031e6f3827c384dafeaf690e9add65723`.
 The application binaries remained identical across the last three freezes.
@@ -17,7 +18,7 @@ now waits for supervisor reaping with `pwait -r`.
 | Candidate service template | `79b3ed821491bf2a30c199bba64414d9d0bec5bac3fb53b91ae8669c1ce5e697` | `12351d2c1f447eb6473dbf6a6fe104a8b56e7d05254528c2ff5cb32fd4335cfd` |
 | v0.7.0 service template | `ceb4372846da2d2ec35772f3d079e56fba303d82506cde09742c5daab93cb577` | `c071401d9b431d7ec0c10c8df2575fee1a38a1d9ee2cd378f480b16e3024fce8` |
 
-## AC5 — Blocked: FreeBSD service definition
+## AC5 — Passed: cold rollback
 
 After candidate-only writes, a third destination matched the stopped
 pre-upgrade generation before the previous binary started. Fresh logins
@@ -31,21 +32,26 @@ down-migration, mixed versions, zero downtime or encrypted product restore.
 | Debian foreground, matching v0.5.7 → v0.7.0 | Two Asset–Job links, two Invoice links, two exact downloads, $60 and $100 due, zero settled. | `c765fd7cd11faa682f2933541625b5af25e98de68c87d96459fe5b6e3c9cbe8b` |
 | FreeBSD foreground, same predecessor | Same checks passed. Both service template hashes verified; installation of the old definition unobserved. | `dc9bbb859bd1099f95534e78a6462fe40db81e46a18b06ae0aabafd149d32116` |
 
-**Missing proof.** The [rollback procedure](../../deploy/native-upgrade-preflight.md)
-requires restoring the previous service files with the executable, database,
-Files, state, configuration and keys. The managed rollback fixture supports
-systemd only. The foreground fixture verifies the input templates without
-installing them. Neither supplies this FreeBSD evidence as written.
+**FreeBSD rerun, 2027-01-01.** [Independent verification of `freebsd-matching-rollback-003`](acceptance.md#freebsd-cold-rollback--passed)
+covered the [rollback procedure](../../deploy/native-upgrade-preflight.md)
+for the matching v0.5.7 → v0.7.0 predecessor. Both reviewed candidate
+copies remained separate. A third cold destination matched the original
+inventory exactly. Checks verified the staged, disabled v0.7.0 rc.d definition,
+binary, configuration, override and metadata after cold inventory before
+PostgreSQL startup, before foreground launch and after stop.
 
-One focused FreeBSD check could extend the isolated cold rollback fixture:
-with traffic blocked, writers stopped and automatic startup disabled, restore
-the saved rc.d definition at the destination, verify its installed bytes,
-owner, mode, service identity and configured paths against the recovered
-generation, and retain the foreground checks of the previous executable.
-This requires fresh approval and pins. It requires no invocation of the
-v0.7.0 stop action, which can signal an unchecked PID from a stale pidfile.
-Do not use a numeric PID fallback. Installation alone cannot certify a
-manager-controlled start or stop.
+The old foreground process ran under the verified effective identity with
+the restored configuration. Login returned 303. Two Asset–Job links, two
+Invoice links, 6,000 and 10,000 cents due and two byte-exact downloads
+matched. Candidate writes were absent and business rows unchanged. Stop
+took 29 ms (exit 0). The legacy script was never invoked; no live service
+registration or manager operation was tested. Its stop action can signal
+an unchecked PID from a stale pidfile. Do not use a numeric PID fallback.
+
+The run recorded nine clean exits, 22 snapshots and six clean checksummed
+PostgreSQL stops. The guard stayed clear. Driver, shutdown and QEMU exited
+0. Closeout reverified the source, removed the clone and confirmed idle
+state under lock.
 
 ## AC6 — Passed: simultaneous load
 

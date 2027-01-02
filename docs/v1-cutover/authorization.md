@@ -221,15 +221,60 @@ passed the following checks separately from the `3d8672b` evidence above.
   Invoice and Customer settlement reads; refund attempts with the original
   and a new key were denied, leaving only the first refund.
 
-**Remaining [native gate](qualification.md#native-acceptance-gates)
-([#109 AC9 and #111 AC10](acceptance.md)):** on both
-targets in explicit and startup modes, render the authenticated matching
-review and activation in a browser. Compare approvals, access decisions and
-File downloads with the HTTP observations, then repeat the access checks
-after restart with fresh logins. Verify rejection of audit UPDATE, DELETE
-and TRUNCATE on the upgraded native databases. The host mutation checks
-and native retention checks establish separate facts. These samples do
-not clear every retained compatibility consumer for removal.
+## Rendered access — 2027-01-02
+
+**Debian and FreeBSD passed [#109 AC9 and #111 AC10](acceptance.md).**
+Independent verification confirmed the revised host sandbox preflight passed.
+Playwright ran sandboxed Chromium with seccomp in a loopback-only host
+namespace outside each guest. Both native VMs ran PostgreSQL 16.16 on amd64:
+Debian 13 (`linux-rendered-001`) and FreeBSD 14.5 (fresh `freebsd-rendered-002`).
+
+Both runs used ordinary development builds from the
+[closure-suite-002 source snapshot](acceptance.md) (C). Only launcher scope
+changed between harness manifests; browser, guest and runner code stayed the
+same. Independent `check-matching` verification matched all four phases on
+each platform. SHA-256 identities:
+
+| Artifact | SHA-256 |
+|---|---|
+| Debian binary | `f2ed9ceca7e13d48784e2083d55b595f16711ba68e901859c8850bc626fb8ceb` |
+| Debian harness manifest | `557de612c4a8ee36bb7666a7d5885abb958614ccef36f506dccf0fb56dbefe84` |
+| Debian configuration manifest | `f0e385b206a66d513517bb4c60b6b7646b551b37f273a6775a5f0c84c1b6a2bd` |
+| Debian receipt | `3f10d26e185f81c9a36de488bde3e0f4d80b63c3bec3ed048d69cfe8f1d09b66` |
+| FreeBSD binary | `3b38b0969397d765a2bfd1738f957d2beea84deecf07b8c6de06386a6718a381` |
+| FreeBSD harness manifest | `2e4ce1aea987d445dccc772977e6211667832181a735cf8ed8b50f7712fb8cde` |
+| FreeBSD configuration manifest | `44d3c8289ecab1d3999e213d381f6d1ba997a4c2077e91ddfd27259ad917f3c0` |
+| FreeBSD receipt (`002`) | `6d13d95fb60c3bc22a6072be6df49d078c80a247ca0d855a9f30fb0248d8eeba` |
+
+Results per platform:
+
+* Matching v0.5.7 via v0.7.0, explicit migration and startup: each mode
+  recorded four approvals through the rendered review. While activation was
+  pending, the database had no memberships and access returned 503.
+  Activation committed once per mode.
+* Before and after application process restart in each mode, fresh logins
+  reproduced the HTTP results: three successful logins, disabled account
+  denied, forced password change, protected review 200 and legacy-only admin
+  review 403. The authenticated browser context verified two byte-exact File
+  downloads and two uploader denials (404). The review survived restart.
+* After each access check and process stop, the immutable audit trigger
+  rejected UPDATE, DELETE and TRUNCATE by the restricted role (12 rejections).
+  Eight application exits were clean (maximum stop 82 ms on Debian, 42 ms on
+  FreeBSD), with 20 snapshots and five clean PostgreSQL stops with checksums
+  enabled. Guards stayed clear
+  and the source was verified. Driver, shutdown and QEMU exited 0. After clone
+  removal, independent checks confirmed the host was idle.
+
+**Excluded FreeBSD attempt:** `freebsd-rendered-001` stopped at the entry guard in
+the clone phase, before VM boot (`full10` 1.44% exceeded 1%; `full60` 0.26%).
+No application or browser result. The source was not reverified at closeout.
+Independent checks found no VM, held locks, occupied ports or sockets.
+The checkpoint was subsequently verified independently against the original
+and quarantined read-only. The original closeout remains `false`. Receipt
+SHA-256: `9df5bc912e2d4e1f48a7b270e2bbe0bd355bee251278ab96f88ef2c9ee86c94f`.
+
+Passing these [native checks](qualification.md#native-acceptance-gates)
+does not clear retained compatibility consumers for removal.
 
 ## Blocked before physical contraction or release
 

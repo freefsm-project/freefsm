@@ -1,10 +1,15 @@
 # #109 — direct upgrades, rollback and bounded shutdown
 
-**2027-01-01 · `3d8672b`: [acceptance matrix and outstanding evidence](v1-cutover/acceptance.md).**
+**2027-01-02 · [Acceptance matrix](v1-cutover/acceptance.md): #109 passed 10 of 11 criteria (AC1–7 and 9–11).**
+Only [AC8, native recovery after interrupted restore](v1-cutover/qualification.md#ac-8-destructive-restore-prerequisites), remains blocked.
 [Issue #109](https://github.com/freefsm-project/freefsm/issues/109) covers OPS-03, OPS-04, BAK-03, AUTH-05 and TEST-05 of [#18](https://github.com/freefsm-project/freefsm/issues/18).
 
-The [native fixture receipts](v1-cutover/fixtures.md#native-fixture-receipts)
+The [native fixture receipts](v1-cutover/fixtures.md#native-fixture-receipts) at `3d8672b`
 cover AC 1–4 and 10 under the [serial qualification protocol](v1-cutover/qualification.md).
+The revised candidate passed [AC5 cold rollback](v1-cutover/shutdown.md#ac5--passed-cold-rollback)
+with a staged, disabled FreeBSD service definition and the restored v0.7.0
+binary running in the foreground. Debian and FreeBSD passed [AC9 rendered access and audit checks](v1-cutover/authorization.md#rendered-access--2027-01-02)
+in both migration modes.
 Earlier results and open items below apply only to their named builds.
 
 ## Working tree — 2026-12-30

@@ -1,15 +1,18 @@
 # V1 cutover inventory — [#111](https://github.com/freefsm-project/freefsm/issues/111)
 
-**2027-01-01 · [Acceptance matrix](acceptance.md): 19 passed, 4 blocked.**
-Both issues remain open. #109 AC5 needs the restored FreeBSD service definition
-and configuration; AC8 needs native interrupted restore recovery. #109 AC9
-and #111 AC10 share the [native browser and audit checks](authorization.md#reviewed-authority-evidence--2027-01-01).
+**2027-01-02 · [Acceptance matrix](acceptance.md): 22 of 23 passed.**
+#111 passed all 12 criteria. #109 passed 10 of 11; only AC8, native recovery
+after interrupted restore, remains blocked. Debian and FreeBSD passed the
+[rendered access and audit checks](authorization.md#rendered-access--2027-01-02)
+in both migration modes.
 Contraction and release remain blocked.
 
 The revised host candidate passed the full configured suite `closure-suite-002`
 (manifest SHA-256 `14be30daabdbe0f46fe6a5adc69931c49b12c7deb1c43bd8f84294344f907d77`):
 2,268 root tests and 5,975 subtests passed, with the same 13 root skips.
-The [native receipts](fixtures.md#native-fixture-receipts) remain attributed
+The separate [FreeBSD cold rollback](shutdown.md#ac5--passed-cold-rollback)
+passed #109 AC5 on the revised candidate. The earlier
+[native receipts](fixtures.md#native-fixture-receipts) remain attributed
 to `3d8672b`. The [batch ledger](batches.md) reconciles
 all 173 migration names at `3d8672b`. Match full names against each installation
 and check the [authority and consumer index](consumers.md) for readers, writers

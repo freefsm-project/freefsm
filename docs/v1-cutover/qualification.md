@@ -70,6 +70,11 @@ ports and disks) before advancing. Each permission ends at its stated scope.
 
 ## Native acceptance gates
 
+**2027-01-02 · #109 AC9 / #111 AC10 passed.** Debian and FreeBSD passed the
+[rendered access and audit checks](authorization.md#rendered-access--2027-01-02)
+in both migration modes. Only [#109 AC8](#ac-8-destructive-restore-prerequisites)
+remains blocked in the [acceptance matrix](acceptance.md).
+
 Freeze the whole stopped generation: database, durable Files, other persistent
 state, configuration, external keys, binary and service definition. Verify
 each clone against that original. Compare full schema, rows, sequences and
